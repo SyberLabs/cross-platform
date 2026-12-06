@@ -1,0 +1,50 @@
+# Tool configuration only: the platform is run from source (see README.md), not installed.
+
+# AI-agent maintainability guardrails (SIMPLIFY.md). Never raise a threshold to pass: refactor,
+# or list the file in the ratchet below until it is refactored.
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+preview = true
+src = ["platform/backend"]
+
+[tool.ruff.lint]
+explicit-preview-rules = true
+select = ["F", "E", "W", "I", "B", "SIM", "RET", "PIE", "UP", "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR1702", "ANN"]
+# B008: FastAPI declares request bodies and queries as call defaults (Body(...), Query(...)).
+# ANN401: `Any` is the honest type at the JSON boundary and for upstream systems without stubs.
+ignore = ["B008", "ANN401"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 8
+
+[tool.ruff.lint.pylint]
+max-args = 4
+max-branches = 8
+max-returns = 4
+max-statements = 30
+max-nested-blocks = 3
+
+[tool.ruff.lint.per-file-ignores]
+# Ratchet: legacy files that still break a rule above. Fix a file, then delete its entry. Never add one.
+"platform/backend/adapters/barn_adapter.py" = ["PLR0913"]
+"platform/backend/adapters/relay_adapter.py" = ["PLR0913"]
+"platform/backend/adapters/syber_runtime_adapter.py" = ["PLR0913"]
+"platform/backend/contract.py" = ["C901", "PLR0911", "PLR0912", "PLR0913", "SIM105"]
+"platform/backend/main.py" = ["ANN001", "ANN201", "ANN202", "B904", "PLR0911"]
+"platform/backend/scenarios.py" = ["ANN001", "ANN201", "ANN202", "PLR0911", "PLR1702"]
+"platform/backend/solution_builder.py" = ["C901", "PLR0912", "PLR0915"]
+"platform/backend/test_solution_builder.py" = ["ANN201"]
+"run.py" = ["C901", "PLR0912", "PLR0915", "PLR1702", "SIM105"]
+
+[tool.mypy]
+strict = true
+ignore_missing_imports = true  # the systems (bough, osahr, barn, syberruntime) ship without type stubs
+mypy_path = "platform/backend"
+files = ["platform/backend", "run.py"]
+explicit_package_bases = true
+
+# Ratchet: modules that still fail --strict. Fix a module, then delete it here. Never add one.
+[[tool.mypy.overrides]]
+module = ["main", "scenarios", "test_solution_builder", "adapters.relay_adapter", "adapters.bridge_barn_bough"]
+ignore_errors = true
