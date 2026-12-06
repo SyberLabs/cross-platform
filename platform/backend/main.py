@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,21 +25,20 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from barn.api import create_app as create_barn_app
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from barn.api import create_app as create_barn_app
-
 import scenarios as scenario_lib
 import solution_builder as solution_lib
-from contract import EventContext, EventSink, SystemRefusal, acting
 from adapters.barn_adapter import BarnAdapter
 from adapters.bough_adapter import FAMILIES, BoughAdapter
 from adapters.bridge_barn_bough import BarnBoughBridge
 from adapters.osahr_6g_adapter import Osahr6GAdapter
 from adapters.relay_adapter import RelayAdapter, RelayUnavailable
 from adapters.syber_runtime_adapter import SyberRuntimeAdapter
+from contract import EventContext, EventSink, SystemRefusal, acting
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -214,7 +212,7 @@ async def stream(request: Request):
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield f"data: {json.dumps(event)}\n\n"
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     yield ": keepalive\n\n"
         finally:
             s.sink.unsubscribe(queue)
@@ -275,14 +273,6 @@ async def solution_validate(body: dict = Body(...)) -> dict[str, Any]:
     return solution_lib.validate_solution(body)
 
 
-@app.get("/api/solutions/templates/{template_id}")
-async def solution_template(template_id: str) -> dict[str, Any]:
-    template = solution_lib.TEMPLATES.get(template_id)
-    if template is None:
-        raise HTTPException(404, f"unknown solution template: {template_id}")
-    return {"template": template.to_dict()}
-
-
 # --------------------------------------------------------------------------
 # SyberRuntime
 # --------------------------------------------------------------------------
@@ -341,22 +331,19 @@ async def runtime_stabilize(request: Request, body: dict = Body(...)) -> dict[st
 
 @app.post("/api/runtime/evidence/{kind}")
 async def runtime_evidence(request: Request, kind: str, body: dict = Body(default={})) -> dict[str, Any]:
-    s = session_for(request)
-    if kind == "merkle-root":
-        return s.runtime.merkle_root()
-    if kind == "inclusion-proof":
-        return s.runtime.inclusion_proof(int(body.get("index", 0)))
-    if kind == "replay-check":
-        return s.runtime.replay_check()
-    if kind == "chain-verify":
-        return s.runtime.verify_chain()
-    if kind == "metrics":
-        return s.runtime.metrics()
-    if kind == "inspect-artifact":
-        return s.runtime.inspect_artifact(str(body["digest"]))
-    if kind == "export-prov":
-        return s.runtime.export_prov()
-    raise HTTPException(404, f"unknown evidence kind: {kind}")
+    runtime = session_for(request).runtime
+    evidence = {
+        "merkle-root": runtime.merkle_root,
+        "inclusion-proof": lambda: runtime.inclusion_proof(int(body.get("index", 0))),
+        "replay-check": runtime.replay_check,
+        "chain-verify": runtime.verify_chain,
+        "metrics": runtime.metrics,
+        "inspect-artifact": lambda: runtime.inspect_artifact(str(body["digest"])),
+        "export-prov": runtime.export_prov,
+    }
+    if kind not in evidence:
+        raise HTTPException(404, f"unknown evidence kind: {kind}")
+    return evidence[kind]()
 
 
 @app.get("/api/runtime/artifact/{digest}")
@@ -453,11 +440,6 @@ async def bough_cypher(request: Request) -> dict[str, Any]:
     return session_for(request).bough.cypher()
 
 
-@app.post("/api/bough/path")
-async def bough_path(request: Request, body: dict = Body(...)) -> dict[str, Any]:
-    return session_for(request).bough.path_probability(list(body.get("trace") or []))
-
-
 @app.get("/api/osahr/model")
 async def osahr_model(request: Request, family: str = "ontology", copies: int = 1, n: int = 4) -> dict[str, Any]:
     """The typed directed hypergraph and rewrite rules the kernel runs over."""
@@ -484,11 +466,6 @@ async def osahr6g_start(request: Request, body: dict = Body(default={})) -> dict
 @app.post("/api/osahr6g/step")
 async def osahr6g_step(request: Request, body: dict = Body(default={})) -> dict[str, Any]:
     return session_for(request).osahr6g.step(int(body.get("count", 1)))
-
-
-@app.post("/api/osahr6g/run-to")
-async def osahr6g_run_to(request: Request, body: dict = Body(...)) -> dict[str, Any]:
-    return session_for(request).osahr6g.run_to(float(body["time"]))
 
 
 @app.get("/api/osahr6g/stream")
@@ -624,17 +601,6 @@ async def barn_resolve(request: Request, body: dict = Body(...)) -> dict[str, An
     return await s.barn.resolve_work(
         work_id=str(body["workId"]), actor_agent_id=str(body["actorAgentId"])
     )
-
-
-@app.post("/api/barn/assign")
-async def barn_assign(request: Request, body: dict = Body(...)) -> dict[str, Any]:
-    s = session_for(request)
-    return await s.barn.assign_work(work_id=str(body["workId"]), agent_id=str(body["agentId"]))
-
-
-@app.post("/api/barn/retire")
-async def barn_retire(request: Request, body: dict = Body(...)) -> dict[str, Any]:
-    return await session_for(request).barn.retire_agent(agent_id=str(body["agentId"]))
 
 
 @app.post("/api/barn/audit")

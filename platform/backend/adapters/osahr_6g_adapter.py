@@ -23,6 +23,7 @@ No position, probability or metric is computed here.
 from __future__ import annotations
 
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -38,10 +39,8 @@ if str(_EXPERIMENT_DIR) not in sys.path:
     sys.path.insert(0, str(_EXPERIMENT_DIR))
 
 import semantic_6g_twin_experiment as g6  # noqa: E402  (path must be set first)
-from osahr import ExternalEvent, Runtime, RuntimeConfig, ScheduledAdaptation  # noqa: E402
-from osahr import SchedulerKind, StateAssignment  # noqa: E402
+from osahr import ExternalEvent, Runtime, RuntimeConfig, ScheduledAdaptation, SchedulerKind, StateAssignment  # noqa: E402  # noqa: E402
 from osahr.rng import derive_seed  # noqa: E402
-
 
 POLICY_NOTES = {
     "throughput": "Routes on service rate, link quality, load and energy alone. "
@@ -193,43 +192,7 @@ class Osahr6GAdapter:
             "snapshot": self.snapshot(),
         }
 
-    def run_to(self, time: float) -> dict[str, Any]:
-        """Step until the twin passes `time`, bounded so a request cannot hang."""
-        rt = self._require()
-        target = min(float(time), self.cfg.horizon)
-        records: list[dict[str, Any]] = []
-        stopped = None
-        budget = 4000
-        while rt.time < target and budget > 0:
-            budget -= 1
-            nxt = rt.peek_next_event_time()
-            if nxt is None or nxt > target:
-                stopped = "no further event before the target"
-                break
-            result = rt.step()
-            if result.event is None:
-                stopped = result.reason or str(result.status)
-                break
-            records.append(_event_view(result.event))
-        if budget == 0:
-            stopped = "event budget for one request exhausted"
-
-        self._recent = (records[::-1] + self._recent)[:60]
-        if records:
-            self.sink.emit(SyberEvent(
-                system=SYSTEM,
-                sessionId=self.session_id,
-                eventType="osahr6g.run_to",
-                label=f"advance to t={rt.time:.2f}s ({len(records)} events)",
-                status="ok",
-                input={"target": target, "policy": self.policy},
-                output={"events": len(records), "time": rt.time},
-                evidence={"stateHash": rt.state_hash[:24]},
-                provenance=Provenance.of(SYSTEM, Runtime.step).to_dict(),
-            ))
-        return {"events": records[-40:], "stopped": stopped, "snapshot": self.snapshot()}
-
-    async def stream_to(self, time: float, *, frame_events: int = 8):
+    async def stream_to(self, time: float, *, frame_events: int = 8) -> AsyncIterator[dict[str, Any]]:
         """Advance to `time`, yielding a frame every few events.
 
         The kernel runs at roughly 25 events a second with full event records,

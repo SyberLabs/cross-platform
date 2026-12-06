@@ -20,10 +20,11 @@ import inspect
 import itertools
 import time
 import traceback
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 SYSTEMS_ROOT = Path(__file__).resolve().parents[2] / "systems"
 
@@ -68,7 +69,7 @@ def current_context() -> EventContext | None:
 
 
 @contextlib.contextmanager
-def acting(context: EventContext):
+def acting(context: EventContext) -> Iterator[EventContext]:
     """Attribute every event emitted inside this block to one action."""
     token = _context.set(context)
     try:
@@ -78,7 +79,7 @@ def acting(context: EventContext):
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,7 @@ class Provenance:
     repo_relative: bool = True
 
     @classmethod
-    def of(cls, system: str, fn: Callable[..., Any], *, execution: str = "in-process import") -> "Provenance":
+    def of(cls, system: str, fn: Callable[..., Any], *, execution: str = "in-process import") -> Provenance:
         """Derive provenance by introspecting the callable that will run."""
         target = inspect.unwrap(fn)
         module_path: str | None = None
@@ -129,7 +130,7 @@ class Provenance:
         )
 
     @classmethod
-    def external(cls, system: str, *, module: str, symbol: str, execution: str) -> "Provenance":
+    def external(cls, system: str, *, module: str, symbol: str, execution: str) -> Provenance:
         """Provenance for code running outside this Python process.
 
         Used by the Relay adapter, whose real modules execute in a Node 24

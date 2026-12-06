@@ -121,7 +121,7 @@ class SyberRuntimeAdapter:
         event.stateAfter = {"totalDebt": after["debt"]["totalResidual"]}
         return {"entry": _entry_view(entry), "eventSeq": event.seq, "state": after}
 
-    def record_test(self, *, thread_id: str, artifact_digest: str, check: dict) -> dict[str, Any]:
+    def record_test(self, *, thread_id: str, artifact_digest: str, check: dict[str, Any]) -> dict[str, Any]:
         before = self.state()
         entry, event = self.rec.run(
             self.runtime.record_test,
@@ -274,7 +274,7 @@ class SyberRuntimeAdapter:
     def artifact_text(self, digest: str) -> str:
         state = self.runtime.rebuild_state()
         ref = state.artifacts[digest].ref
-        return self.runtime.blobs.get_text(ref)
+        return str(self.runtime.blobs.get_text(ref))
 
 
 # -- projections ----------------------------------------------------------
@@ -302,7 +302,7 @@ def _entry_view(entry: Any) -> dict[str, Any]:
     }
 
 
-def _open_ids(state: dict, artifact_digest: str | None, *, floor_only: bool = False) -> list[str]:
+def _open_ids(state: dict[str, Any], artifact_digest: str | None, *, floor_only: bool = False) -> list[str]:
     if not artifact_digest:
         return []
     out = []

@@ -27,9 +27,16 @@ compute a single probability itself.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
+from bough.errors import BoughRefusal
+from bough.expand import expand
+from bough.infer import reach
+from bough.ir import Horizon, Situation
+from bough.kinds import EventKind, EventSpec
+from bough.policy import optimal_policy
+from bough.spec import compile_model
 from osahr import (
     AttributeSpec,
     BoundaryState,
@@ -45,14 +52,6 @@ from osahr import (
     ValueKind,
     VertexType,
 )
-
-from bough.errors import BoughRefusal
-from bough.expand import expand
-from bough.infer import reach
-from bough.ir import Horizon, Situation
-from bough.kinds import EventKind, EventSpec
-from bough.policy import optimal_policy
-from bough.spec import compile_model
 
 from contract import EventSink, Recorder
 
@@ -74,7 +73,7 @@ class SpawnAdvice:
         return asdict(self)
 
 
-def _twin(*, spawn_rate: float, reuse_rate: float, exhaust_rate: float):
+def _twin(*, spawn_rate: float, reuse_rate: float, exhaust_rate: float) -> Any:
     """Project an organizational shape into a Bough model.
 
     Per section 6.1 the twin carries no agent ids and no counters: a capability

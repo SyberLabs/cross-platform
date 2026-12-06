@@ -13,6 +13,7 @@ the UI displays is a `TransitionError` raised by `barn/engine.py`.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from barn.audit import audit_run
@@ -141,21 +142,6 @@ class BarnAdapter:
         }
         return {"decision": decision.model_dump(mode="json"), "eventSeq": event.seq}
 
-    async def assign_work(self, *, work_id: str, agent_id: str) -> dict[str, Any]:
-        work, event = await self.rec.arun(
-            self.engine.assign_work,
-            self._run(),
-            event_type="barn.assign_work",
-            event_label="assign work",
-            refusals=REFUSALS,
-            input_payload={"workId": work_id, "agentId": agent_id},
-            work_id=work_id,
-            agent_id=agent_id,
-            command_id=_cmd("cmd"),
-            transform=lambda w: w.model_dump(mode="json"),
-        )
-        return {"work": work.model_dump(mode="json"), "eventSeq": event.seq}
-
     async def submit_artifact(
         self, *, agent_id: str, work_id: str, kind: str, uri: str, content_hash: str
     ) -> dict[str, Any]:
@@ -216,20 +202,6 @@ class BarnAdapter:
         )
         return {"work": work.model_dump(mode="json"), "eventSeq": event.seq}
 
-    async def retire_agent(self, *, agent_id: str) -> dict[str, Any]:
-        agent, event = await self.rec.arun(
-            self.engine.retire_agent,
-            self._run(),
-            event_type="barn.retire_agent",
-            event_label="retire agent",
-            refusals=REFUSALS,
-            input_payload={"agentId": agent_id},
-            agent_id=agent_id,
-            command_id=_cmd("cmd"),
-            transform=lambda a: a.model_dump(mode="json"),
-        )
-        return {"agent": agent.model_dump(mode="json"), "eventSeq": event.seq}
-
     # -- inspection --------------------------------------------------------
 
     async def snapshot(self) -> dict[str, Any]:
@@ -286,7 +258,7 @@ class BarnAdapter:
         return self.run_id
 
 
-def _as_async(fn):
+def _as_async(fn: Callable[..., Any]) -> Callable[..., Awaitable[Any]]:
     """Wrap a sync upstream function so `arun` can record it with real provenance.
 
     `Provenance.of` unwraps to the original function, so the recorded module and
@@ -295,7 +267,7 @@ def _as_async(fn):
     import functools
 
     @functools.wraps(fn)
-    async def inner(*args, **kwargs):
+    async def inner(*args: Any, **kwargs: Any) -> Any:
         return fn(*args, **kwargs)
 
     return inner

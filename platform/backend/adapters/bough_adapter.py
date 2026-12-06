@@ -14,6 +14,7 @@ Bough's exact answer. The platform invokes it; it does not reimplement it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from bough.compare import KERNEL_SCHEDULERS, agree_first_passage, bits_all_on, race_winner_a
@@ -31,12 +32,11 @@ from bough.families import (
     token_attach_model,
 )
 from bough.incrementality import refresh_probabilities
-from bough.infer import path_probability, reach
+from bough.infer import reach
 from bough.ir import Horizon, MarkovAutomaton
 from bough.policy import machine_terminal_value, optimal_policy
 from bough.report import report
 from bough.staging import stage
-
 from osahr.analysis import run_ensemble
 
 from contract import EventSink, Provenance, Recorder, SyberEvent
@@ -94,22 +94,21 @@ FAMILIES: dict[str, dict[str, Any]] = {
 }
 
 
-def _build(family: str, params: dict[str, Any]):
-    """Return (bough_model, terminal_labeller) from the real family constructors."""
-    if family == "bits":
-        n = int(params.get("n", 4))
-        return bits_model(n), bits_all_on_label(n)
-    if family == "ontology":
-        return ontology_model(int(params.get("copies", 1))), None
-    if family == "machine":
-        return machine_model(), None
-    if family == "race":
-        return race_model(float(params.get("rate_a", 2.0)), float(params.get("rate_b", 1.0))), race_terminal_label
-    if family == "token_attach":
-        return token_attach_model(), None
-    if family == "preempt":
-        return preempt_model(), None
-    raise KeyError(f"Unknown family: {family}")
+# family -> params -> (bough_model, terminal_labeller or None), from the real family constructors.
+_FAMILIES: dict[str, Callable[[dict[str, Any]], tuple[Any, Any]]] = {
+    "bits": lambda p: (bits_model(int(p.get("n", 4))), bits_all_on_label(int(p.get("n", 4)))),
+    "ontology": lambda p: (ontology_model(int(p.get("copies", 1))), None),
+    "machine": lambda p: (machine_model(), None),
+    "race": lambda p: (race_model(float(p.get("rate_a", 2.0)), float(p.get("rate_b", 1.0))), race_terminal_label),
+    "token_attach": lambda p: (token_attach_model(), None),
+    "preempt": lambda p: (preempt_model(), None),
+}
+
+
+def _build(family: str, params: dict[str, Any]) -> tuple[Any, Any]:
+    if family not in _FAMILIES:
+        raise KeyError(f"Unknown family: {family}")
+    return _FAMILIES[family](params)
 
 
 class BoughAdapter:
@@ -117,7 +116,6 @@ class BoughAdapter:
         self.rec = Recorder(sink, SYSTEM, session_id)
         self.osahr_rec = Recorder(sink, "osahr", session_id)
         self._last: MarkovAutomaton | None = None
-        self._last_key: str | None = None
 
     # -- compile -----------------------------------------------------------
 
@@ -145,7 +143,6 @@ class BoughAdapter:
             transform=lambda a: report(a).to_dict(),
         )
         self._last = automaton
-        self._last_key = f"{family}:{sorted(params.items())}"
 
         # `refresh_probabilities` is the incremental re-rate pass; it is the
         # step that populates edge probabilities after a structural expand.
@@ -191,20 +188,6 @@ class BoughAdapter:
             transform=lambda r: {"mass": r[0], "paths": r[1]},
         )
         return {"label": label, "mass": mass, "paths": paths, "eventSeq": event.seq}
-
-    def path_probability(self, trace: list[list[str]]) -> dict[str, Any]:
-        automaton = self._require()
-        steps = [(str(a), str(b)) for a, b in trace]
-        prob, event = self.rec.run(
-            path_probability,
-            automaton,
-            steps,
-            event_type="bough.path_probability",
-            event_label="path probability",
-            refusals=(BoughRefusal,),
-            input_payload={"trace": steps},
-        )
-        return {"probability": prob, "trace": steps, "eventSeq": event.seq}
 
     def optimal_policy(self) -> dict[str, Any]:
         """Backward induction over the compiled automaton."""
@@ -390,10 +373,6 @@ class BoughAdapter:
         if self._last is None:
             raise ValueError("No automaton compiled yet. Run a compile first.")
         return self._last
-
-    def last_automaton(self) -> MarkovAutomaton | None:
-        return self._last
-
 
 def _plain(value: Any) -> Any:
     """Render an attribute term.

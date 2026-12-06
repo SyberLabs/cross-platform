@@ -12,6 +12,7 @@ both to answer, and prints where to look. Ctrl-C stops both.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import shutil
 import signal
@@ -24,10 +25,8 @@ from pathlib import Path
 
 # Windows consoles default to cp1252; keep output legible regardless.
 for _stream in (sys.stdout, sys.stderr):
-    try:
+    if isinstance(_stream, io.TextIOWrapper):
         _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
 ROOT = Path(__file__).resolve().parent
 VENV_PY = ROOT / ".venv" / "Scripts" / "python.exe"
@@ -83,7 +82,8 @@ def check() -> int:
                        ("bough_and_barn", ROOT / "systems" / "bough_and_barn"), ("osahr", ROOT / "systems" / "osahr")]:
         print(f"  checkout {name:<14} {'ok' if path.is_dir() else 'MISSING'}")
         ok &= path.is_dir()
-    print(f"GOOGLE_API_KEY  {'set (live inference available)' if os.environ.get('GOOGLE_API_KEY') else 'not set (live inference disabled)'}")
+    live = "set (live inference available)" if os.environ.get("GOOGLE_API_KEY") else "not set (live inference disabled)"
+    print(f"GOOGLE_API_KEY  {live}")
     return 0 if ok else 1
 
 
@@ -100,7 +100,7 @@ def main() -> int:
         print("No .venv found. See README.md for setup.", file=sys.stderr)
         return 2
 
-    procs: list[subprocess.Popen] = []
+    procs: list[subprocess.Popen[bytes]] = []
 
     if not args.no_relay:
         node = find_node24()
