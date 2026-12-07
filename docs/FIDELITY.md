@@ -47,7 +47,7 @@ UI will serve you that exact file from that system's checkout.
 | Artifact submission | Yes | `engine.BarnEngine.submit_artifact` | Artifact list |
 | Materialized state hash vs state replayed from the event log | Yes | `audit.audit_run` → `replay.replay_run` | Replay audit, both hashes shown |
 | Causal "why does this agent exist?" | Yes | `causal.why_agent_exists` | Trace drawer, work → capability → request → agent |
-| Run metrics | Yes | `metrics.summarize_run` | Metrics |
+| Run metrics | Yes | `metrics.summarize_run` | Input to the Barn-Bough advice (no panel of its own) |
 | Append-only event ledger | Yes | `store.InMemoryGraphStore.list_events` | Event ledger |
 | Barn's own HTTP API, unmodified | Yes | `barn.api.create_app()` mounted at `/systems/barn` | Linked from the instrument |
 

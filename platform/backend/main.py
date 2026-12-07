@@ -355,13 +355,6 @@ async def runtime_artifact(request: Request, digest: str) -> dict[str, Any]:
         raise HTTPException(404, "unknown artifact")
 
 
-@app.post("/api/runtime/reset")
-async def runtime_reset(request: Request) -> dict[str, Any]:
-    s = session_for(request)
-    s.runtime.reset()
-    return {"reset": True, "state": s.runtime.state()}
-
-
 @app.post("/api/runtime/acceptance")
 async def runtime_acceptance() -> dict[str, Any]:
     """Run SyberRuntime's real release-readiness audit as a subprocess.
@@ -606,11 +599,6 @@ async def barn_resolve(request: Request, body: dict = Body(...)) -> dict[str, An
 @app.post("/api/barn/audit")
 async def barn_audit(request: Request) -> dict[str, Any]:
     return await session_for(request).barn.audit()
-
-
-@app.get("/api/barn/metrics")
-async def barn_metrics(request: Request) -> dict[str, Any]:
-    return await session_for(request).barn.metrics()
 
 
 @app.get("/api/barn/why/{agent_id}")

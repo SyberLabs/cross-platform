@@ -12,7 +12,6 @@ The repository checkout is never written to.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -63,11 +62,6 @@ class SyberRuntimeAdapter:
             "floorRequired": prof.floor_required,
             "maxDebt": self.runtime.policy.max_debt_for("root"),
         }
-
-    def reset(self) -> None:
-        shutil.rmtree(self.root, ignore_errors=True)
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.runtime = self._build_runtime()
 
     # -- operations --------------------------------------------------------
 

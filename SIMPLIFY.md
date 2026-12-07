@@ -26,7 +26,7 @@ points = sum of CCN minus function count). `systems/` is cloned, not vendored, a
 - Adapter layer (one class per system), `contract.py` (`Recorder`, `EventSink`, provenance): **kept**. They are the one place each upstream system is called, and every event in the stream goes through `Recorder`.
 - `scenarios.py` step tables, `solution_builder.py`: **kept**. They are data the UI walks through, and `solution_builder` has the only unit tests.
 - Frontend (`instruments.js`, 1973 lines): **kept**. It is the product. No dead exports were found; a typed pass is the next step (below).
-- `GET /api/barn/metrics` and `POST /api/runtime/reset` have no frontend caller but are small, documented system entry points: **owner's call**.
+- `GET /api/barn/metrics` and `POST /api/runtime/reset` had no frontend caller: **deleted in round 2** (owner approved).
 
 ## Complexity report (lizard CCN)
 
@@ -55,3 +55,24 @@ points = sum of CCN minus function count). `systems/` is cloned, not vendored, a
 - Hotspots: `instruments.js` (1973 lines, the largest file), `scenarios.py` step functions, `run.py main` (C901), `contract.Recorder` (`PLR0911/0912`), `solution_builder.validate_solution`.
 - JS ratchet: add `// @ts-check` to one frontend file at a time and fix its errors (305 in total).
 - mypy ratchet: `main.py` (89 errors) and `scenarios.py` (37) are mostly missing parameter types on FastAPI `body: dict` arguments.
+
+## Round 2 (2026-12-07, owner approved "Everything listed")
+
+| | Round 2 start | Round 2 end | vs. original |
+|---|---|---|---|
+| Code LOC, all / Python | 8221 / 5075 | 8203 / 5057 | 8341 -> 8203 (1.02x) |
+| Decision points, all | 915 | 915 | 937 -> 915 |
+
+Still far short of 2x: everything left is called by the frontend or a guided scenario.
+
+- **Deleted `GET /api/barn/metrics`** (the route only; `BarnAdapter.metrics()` stays because `/api/barn/advice` and
+  `/api/barn/specialist` feed it to the Barn-Bough bridge). `docs/FIDELITY.md` now says run metrics feed the advice
+  and have no panel of their own.
+- **Deleted `POST /api/runtime/reset`** and `SyberRuntimeAdapter.reset()`, its only caller; `docs/ADAPTERS.md` updated.
+- Removed URLs: `GET /api/barn/metrics` and `POST /api/runtime/reset` now return 404 (API routes; no page to redirect to).
+  Nothing in the frontend, scenarios, README or other SyberLabs clones called them.
+- Sweep: every adapter, contract, scenario and solution-builder function still has a caller; stopped there.
+- Verified: `ruff check . && mypy` clean, `tsc -p jsconfig.json` clean, `python -m unittest test_solution_builder` 4 passed.
+  A `TestClient` smoke (11 GET routes, Barn run + advice, runtime thread, all six scenarios at `pace=fast`) against
+  the `systems/` checkout gives identical results before and after except the two removed routes (200 -> 404).
+  The two Relay scenarios abort on both sides (no Node 24 here).
