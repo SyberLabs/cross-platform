@@ -60,10 +60,6 @@ class Scenario:
     requires: str | None = None  # a system that must be available
 
 
-# --------------------------------------------------------------------------
-# SyberRuntime
-# --------------------------------------------------------------------------
-
 
 def _rt_thread(s, bag):
     r = s.runtime.create_thread("Add a billing guard")
@@ -103,24 +99,19 @@ def _rt_stabilize(s, bag):
     return {"stabilized": True, "residualDebt": r["state"]["debt"]["totalResidual"]}
 
 
-def _rt_test_failing(s, bag):
-    r = s.runtime.record_test(
-        thread_id=bag["threadId"], artifact_digest=bag["digest"],
-        check={"kind": "text_contains", "expected": "refund"},
-    )
-    v = r["verification"]
-    return {"checkPassed": v["passed"], "details": v["details"],
-            "dischargedObligations": len(v["discharged_obligations"])}
+def _rt_test(expected: str) -> StepFn:
+    """A step that verifies the bag's artifact with a `text_contains` check."""
 
+    def step(s, bag):
+        r = s.runtime.record_test(
+            thread_id=bag["threadId"], artifact_digest=bag["digest"],
+            check={"kind": "text_contains", "expected": expected},
+        )
+        v = r["verification"]
+        return {"checkPassed": v["passed"], "details": v["details"],
+                "dischargedObligations": len(v["discharged_obligations"])}
 
-def _rt_test_passing(s, bag):
-    r = s.runtime.record_test(
-        thread_id=bag["threadId"], artifact_digest=bag["digest"],
-        check={"kind": "text_contains", "expected": "raise ValueError"},
-    )
-    v = r["verification"]
-    return {"checkPassed": v["passed"], "details": v["details"],
-            "dischargedObligations": len(v["discharged_obligations"])}
+    return step
 
 
 def _rt_merkle(s, bag):
@@ -177,7 +168,7 @@ RUNTIME = Scenario(
             "record_test runs DeterministicVerifier with kind=text_contains against the artifact. "
             "result.passed is False, so discharged_obligations is empty. The Test operation is "
             "still appended - a failed attempt is part of the history, not erased from it.",
-            _rt_test_failing,
+            _rt_test("refund"),
             note="dischargedObligations stays 0.",
             headline="dischargedObligations",
         ),
@@ -197,7 +188,7 @@ RUNTIME = Scenario(
             "result.passed is True, so the obligation is discharged: residual_debt drops to 0.0 "
             "and status becomes discharged. The exact check payload is recorded verbatim, so the "
             "oracle that discharged it stays reconstructable.",
-            _rt_test_passing,
+            _rt_test("raise ValueError"),
             headline="dischargedObligations",
         ),
         Step(
@@ -222,10 +213,6 @@ RUNTIME = Scenario(
     ),
 )
 
-
-# --------------------------------------------------------------------------
-# Barn
-# --------------------------------------------------------------------------
 
 
 async def _barn_run(s, bag):
@@ -417,10 +404,6 @@ BARN = Scenario(
 )
 
 
-# --------------------------------------------------------------------------
-# Bough
-# --------------------------------------------------------------------------
-
 
 def _bough_bits(s, bag):
     r = s.bough.compile("bits", {"n": 4})
@@ -520,10 +503,6 @@ BOUGH = Scenario(
 )
 
 
-# --------------------------------------------------------------------------
-# OSAHR
-# --------------------------------------------------------------------------
-
 
 def _osahr_model(s, bag):
     m = s.bough.osahr_model("ontology", {"copies": 1})
@@ -597,10 +576,6 @@ OSAHR = Scenario(
 )
 
 
-# --------------------------------------------------------------------------
-# Relay
-# --------------------------------------------------------------------------
-
 _OVERCLAIM = (
     "I shipped 4 production services at Acme. I also led a team of 12 engineers "
     "and hold a PhD in distributed systems."
@@ -626,10 +601,14 @@ async def _relay_identity(s, bag):
     return {"canonicalKey": r["result"]["key"]}
 
 
-async def _relay_mismatch(s, bag):
-    bad = {**_PACKET, "job": {**_PACKET["job"], "key": "greenhouse:other:9999"}}
-    r = await s.relay.handoff_prompt(bad, "chatgpt")
-    return {"promptChars": len(r["result"]["prompt"])}
+def _relay_prompt_with(**job: Any) -> StepFn:
+    """A step that asks for a handoff prompt for `_PACKET` with some job fields changed."""
+
+    async def step(s, bag):
+        r = await s.relay.handoff_prompt({**_PACKET, "job": {**_PACKET["job"], **job}}, "chatgpt")
+        return {"promptChars": len(r["result"]["prompt"])}
+
+    return step
 
 
 async def _relay_prompt(s, bag):
@@ -647,12 +626,6 @@ async def _relay_handoff(s, bag):
     return {"schema": r["draft"]["schema"], "jobVersion": r["draft"]["job"]["version"],
             "reviewRequired": r["reviewRequired"],
             "unsupportedClaims": r["gate"]["unsupported"]}
-
-
-async def _relay_stale(s, bag):
-    stale = {**_PACKET, "job": {**_PACKET["job"], "version": 0}}
-    r = await s.relay.handoff_prompt(stale, "chatgpt")
-    return {"promptChars": len(r["result"]["prompt"])}
 
 
 RELAY = Scenario(
@@ -682,7 +655,7 @@ RELAY = Scenario(
             "one is not.",
             "validatePacket runs packetKeyMatches(job.url, job.key) and throws, because the "
             "canonical key derived from the URL differs from the key the packet declares.",
-            _relay_mismatch,
+            _relay_prompt_with(key="greenhouse:other:9999"),
             expect="refused",
         ),
         Step(
@@ -712,16 +685,12 @@ RELAY = Scenario(
             "job that has since moved on.",
             "selectedPacket requires job.version to be at least 1 and the identity to be "
             "consistent. The stale packet fails that gate before any content is produced at all.",
-            _relay_stale,
+            _relay_prompt_with(version=0),
             expect="refused",
         ),
     ),
 )
 
-
-# --------------------------------------------------------------------------
-# Cross-system seam
-# --------------------------------------------------------------------------
 
 
 async def _cross_handoff(s, bag):
@@ -747,11 +716,6 @@ def _cross_record(s, bag):
     return {"threadId": bag["threadId"][:16] + "…",
             "artifactDigest": bag["digest"][:16] + "…",
             "residualDebt": f["state"]["debt"]["totalResidual"]}
-
-
-def _cross_stabilize(s, bag):
-    r = s.runtime.stabilize(thread_id=bag["threadId"], artifact_digest=bag["digest"])
-    return {"stabilized": True, "residualDebt": r["state"]["debt"]["totalResidual"]}
 
 
 def _cross_review(s, bag):
@@ -799,7 +763,7 @@ CROSS = Scenario(
             "stabilize() raises StabilizationBlockedError because the floor obligation is open. "
             "SyberRuntime is not reading Relay's reviewRequired flag; the two systems arrive at "
             "the same answer through independent rules.",
-            _cross_stabilize,
+            _rt_stabilize,
             expect="refused", expect_code="StabilizationBlockedError",
             note="Two systems, one consistent answer, no shared code.",
         ),
@@ -816,7 +780,7 @@ CROSS = Scenario(
             "Now the draft can be committed - and the log records why it was allowed to be.",
             "The same stabilize() call as step 3, now succeeding, appending a Stabilize operation "
             "whose provenance chain leads back to the discharging Test.",
-            _cross_stabilize,
+            _rt_stabilize,
             headline="residualDebt",
         ),
     ),

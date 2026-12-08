@@ -7,7 +7,7 @@ import {
   provenanceBlock, refusalNotice, short, filterStream,
 } from './app.js';
 import { scenariosFor, scenarioStrip, scenarioRun } from './scenario.js';
-import { networkView, timeline, statsView, eventFeed } from './osahr6g.js';
+import { networkView, timeline, statsView, eventFeed, mk } from './osahr6g.js';
 import { SESSION as SESSION_ID } from './app.js';
 
 function head({ id, title, badge, lede, origin }) {
@@ -44,6 +44,15 @@ function stageScoped(id, scope, headNode, ...panels) {
   }).catch(() => { /* scenarios are an aid; their absence must not break an instrument */ });
 
   return root;
+}
+
+/* A button whose action, if refused, shows the refusal in `host` instead of failing silently. */
+function actButton(cls, label, host, run) {
+  return el('button', {
+    class: cls, onclick: async () => {
+      try { await run(); } catch (e) { say(host, refusalNotice(e)); }
+    },
+  }, label);
 }
 
 const out = (node) => el('div', { id: 'out', style: 'margin-top:12px' }, node);
@@ -125,22 +134,18 @@ async function runtimeInstrument() {
         el('div', { class: 'faint mono', style: 'margin-top:6px;font-size:10.5px' },
           'debt = mass × radius × criticality × accrual rate'),
         el('div', { class: 'btn-row' },
-          el('button', {
-            class: 'act primary', onclick: async () => {
-              try {
-                const r = await api('/api/runtime/feature', {
-                  method: 'POST',
-                  body: {
-                    threadId: threadSel.value, artifactName: artName.value, content: content.value,
-                    intent: intent.value, generativeMass: Number(gm.value),
-                    blastRadius: Number(br.value), criticality: Number(cr.value),
-                  },
-                });
-                reloadWith(notice('ok', 'Feature recorded — verification debt accrued',
-                  `total residual debt is now ${r.state.debt.totalResidual}`));
-              } catch (e) { say(result, refusalNotice(e)); }
-            },
-          }, 'Record Feature')))
+          actButton('act primary', 'Record Feature', result, async () => {
+            const r = await api('/api/runtime/feature', {
+              method: 'POST',
+              body: {
+                threadId: threadSel.value, artifactName: artName.value, content: content.value,
+                intent: intent.value, generativeMass: Number(gm.value),
+                blastRadius: Number(br.value), criticality: Number(cr.value),
+              },
+            });
+            reloadWith(notice('ok', 'Feature recorded — verification debt accrued',
+              `total residual debt is now ${r.state.debt.totalResidual}`));
+          })))
       : el('div', { class: 'empty' }, 'Open a thread first.'));
 
   // -- debt ledger
@@ -178,35 +183,27 @@ async function runtimeInstrument() {
             : el('span', { class: 'tag ok' }, 'clear')),
           el('td', {}, el('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
             expected,
-            el('button', {
-              class: 'act', onclick: async () => {
-                try {
-                  const r = await api('/api/runtime/test', {
-                    method: 'POST',
-                    body: {
-                      threadId: a.thread_id || threadSel.value, artifactDigest: dig,
-                      check: { kind: 'text_contains', expected: expected.value },
-                    },
-                  });
-                  const v = r.verification;
-                  reloadWith(notice(v.passed ? 'ok' : 'refused',
-                    `Deterministic check ${v.passed ? 'passed' : 'failed'} — ${v.kind}`,
-                    `${v.details} · discharged ${v.discharged_obligations.length} obligation(s)`));
-                } catch (e) { say(result, refusalNotice(e)); }
-              },
-            }, 'Verify'),
-            el('button', {
-              class: 'act', onclick: async () => {
-                try {
-                  const r = await api('/api/runtime/stabilize', {
-                    method: 'POST',
-                    body: { threadId: a.thread_id || threadSel.value, artifactDigest: dig },
-                  });
-                  reloadWith(notice('ok', 'Stabilized — projection committed',
-                    `residual debt ${r.state.debt.totalResidual}`));
-                } catch (e) { say(result, refusalNotice(e)); }
-              },
-            }, 'Stabilize'))));
+            actButton('act', 'Verify', result, async () => {
+              const r = await api('/api/runtime/test', {
+                method: 'POST',
+                body: {
+                  threadId: a.thread_id || threadSel.value, artifactDigest: dig,
+                  check: { kind: 'text_contains', expected: expected.value },
+                },
+              });
+              const v = r.verification;
+              reloadWith(notice(v.passed ? 'ok' : 'refused',
+                `Deterministic check ${v.passed ? 'passed' : 'failed'} — ${v.kind}`,
+                `${v.details} · discharged ${v.discharged_obligations.length} obligation(s)`));
+            }),
+            actButton('act', 'Stabilize', result, async () => {
+              const r = await api('/api/runtime/stabilize', {
+                method: 'POST',
+                body: { threadId: a.thread_id || threadSel.value, artifactDigest: dig },
+              });
+              reloadWith(notice('ok', 'Stabilized — projection committed',
+                `residual debt ${r.state.debt.totalResidual}`));
+            }))));
       })
       : [el('tr', {}, el('td', { colspan: '4', class: 'empty' }, 'No artifacts yet.'))])));
 
@@ -382,27 +379,23 @@ async function barnInstrument() {
     el('label', { class: 'faint mono', style: 'display:flex;gap:7px;align-items:center;margin-top:10px;font-size:11px' },
       withAdvice, 'also compute Bough advice beside the committed decision'),
     el('div', { class: 'btn-row' },
-      el('button', {
-        class: 'act primary', onclick: async () => {
-          try {
-            const r = await api('/api/barn/specialist', {
-              method: 'POST',
-              body: {
-                requestingAgentId: reqAgent.value, workId: reqWork.value,
-                capability: reqCap.value, role: reqRole.value,
-                reason: `${reqAgent.selectedOptions[0].text.split(' ·')[0]} lacks ${reqCap.value}`,
-                withAdvice: withAdvice.checked,
-              },
-            });
-            const d = r.decision;
-            const kids = [notice(d.outcome === 'rejected' ? 'refused' : 'ok',
-              `Barn committed: ${d.outcome.toUpperCase()}`,
-              `reason: ${d.reason}${d.agent_id ? ' · agent ' + short(d.agent_id, 14) : ''}`)];
-            if (r.advice) kids.push(adviceBlock(r.advice, d));
-            reloadWith(el('div', {}, ...kids));
-          } catch (e) { say(result, refusalNotice(e)); }
-        },
-      }, 'Request specialist')));
+      actButton('act primary', 'Request specialist', result, async () => {
+        const r = await api('/api/barn/specialist', {
+          method: 'POST',
+          body: {
+            requestingAgentId: reqAgent.value, workId: reqWork.value,
+            capability: reqCap.value, role: reqRole.value,
+            reason: `${reqAgent.selectedOptions[0].text.split(' ·')[0]} lacks ${reqCap.value}`,
+            withAdvice: withAdvice.checked,
+          },
+        });
+        const d = r.decision;
+        const kids = [notice(d.outcome === 'rejected' ? 'refused' : 'ok',
+          `Barn committed: ${d.outcome.toUpperCase()}`,
+          `reason: ${d.reason}${d.agent_id ? ' · agent ' + short(d.agent_id, 14) : ''}`)];
+        if (r.advice) kids.push(adviceBlock(r.advice, d));
+        reloadWith(el('div', {}, ...kids));
+      })));
 
   // -- work + artifact + verification + resolve
   const wTitle = el('input', { type: 'text', value: 'Integrate Stripe webhooks' });
@@ -415,21 +408,17 @@ async function barnInstrument() {
     el('label', { class: 'faint mono', style: 'display:flex;gap:7px;align-items:center;margin-top:10px;font-size:11px' },
       wVerify, 'requires independent verification'),
     el('div', { class: 'btn-row' },
-      el('button', {
-        class: 'act', onclick: async () => {
-          try {
-            await api('/api/barn/work', {
-              method: 'POST',
-              body: {
-                actorAgentId: agents[0]?.id, title: wTitle.value,
-                requiredCapabilities: wCaps.value.split(',').map((s) => s.trim()).filter(Boolean),
-                parentWorkId: works[0]?.id, requiresVerification: wVerify.checked,
-              },
-            });
-            import('./app.js').then((m) => m.reselect());
-          } catch (e) { say(result, refusalNotice(e)); }
-        },
-      }, 'Add work')));
+      actButton('act', 'Add work', result, async () => {
+        await api('/api/barn/work', {
+          method: 'POST',
+          body: {
+            actorAgentId: agents[0]?.id, title: wTitle.value,
+            requiredCapabilities: wCaps.value.split(',').map((s) => s.trim()).filter(Boolean),
+            parentWorkId: works[0]?.id, requiresVerification: wVerify.checked,
+          },
+        });
+        import('./app.js').then((m) => m.reselect());
+      })));
 
   const aAgent = agentSel(agents[agents.length - 1]?.id);
   const aWork = workSel();
@@ -438,31 +427,23 @@ async function barnInstrument() {
       el('div', { class: 'field' }, el('label', {}, 'acting agent'), aAgent),
       el('div', { class: 'field' }, el('label', {}, 'work'), aWork)),
     el('div', { class: 'btn-row' },
-      el('button', {
-        class: 'act', onclick: async () => {
-          try {
-            const r = await api('/api/barn/artifact', {
-              method: 'POST',
-              body: {
-                agentId: aAgent.value, workId: aWork.value, kind: 'code',
-                uri: `repo://${aWork.selectedOptions[0].text.split(' ·')[0].toLowerCase().replace(/\W+/g, '-')}.py`,
-                contentHash: `sha256:${Math.random().toString(16).slice(2, 10)}`,
-              },
-            });
-            reloadWith(notice('ok', 'Artifact submitted', short(r.artifact.id, 18)));
-          } catch (e) { say(result, refusalNotice(e)); }
-        },
-      }, 'Submit artifact'),
-      el('button', {
-        class: 'act', onclick: async () => {
-          try {
-            await api('/api/barn/resolve', {
-              method: 'POST', body: { workId: aWork.value, actorAgentId: aAgent.value },
-            });
-            reloadWith(notice('ok', 'Work resolved', 'artifact present and independently verified'));
-          } catch (e) { say(result, refusalNotice(e)); }
-        },
-      }, 'Resolve work')));
+      actButton('act', 'Submit artifact', result, async () => {
+        const r = await api('/api/barn/artifact', {
+          method: 'POST',
+          body: {
+            agentId: aAgent.value, workId: aWork.value, kind: 'code',
+            uri: `repo://${aWork.selectedOptions[0].text.split(' ·')[0].toLowerCase().replace(/\W+/g, '-')}.py`,
+            contentHash: `sha256:${Math.random().toString(16).slice(2, 10)}`,
+          },
+        });
+        reloadWith(notice('ok', 'Artifact submitted', short(r.artifact.id, 18)));
+      }),
+      actButton('act', 'Resolve work', result, async () => {
+        await api('/api/barn/resolve', {
+          method: 'POST', body: { workId: aWork.value, actorAgentId: aAgent.value },
+        });
+        reloadWith(notice('ok', 'Work resolved', 'artifact present and independently verified'));
+      })));
 
   // verification needs an artifact + a verifier
   const vArt = el('select', {}, ...artifacts.map((a) =>
@@ -476,20 +457,16 @@ async function barnInstrument() {
       el('p', { class: 'faint mono', style: 'margin-top:8px;font-size:10.5px' },
         'Choosing the producing agent is refused with independent_verifier_required.'),
       el('div', { class: 'btn-row' },
-        el('button', {
-          class: 'act', onclick: async () => {
-            try {
-              const r = await api('/api/barn/verification', {
-                method: 'POST',
-                body: {
-                  verifierAgentId: vAgent.value, artifactId: vArt.value,
-                  passed: true, evidence: 'reviewed signature handling and retry semantics',
-                },
-              });
-              reloadWith(notice('ok', 'Verification recorded', `passed: ${r.verification.passed}`));
-            } catch (e) { say(result, refusalNotice(e)); }
-          },
-        }, 'Record verification')))
+        actButton('act', 'Record verification', result, async () => {
+          const r = await api('/api/barn/verification', {
+            method: 'POST',
+            body: {
+              verifierAgentId: vAgent.value, artifactId: vArt.value,
+              passed: true, evidence: 'reviewed signature handling and retry semantics',
+            },
+          });
+          reloadWith(notice('ok', 'Verification recorded', `passed: ${r.verification.passed}`));
+        })))
     : el('div', { class: 'empty' }, 'Submit an artifact first.');
 
   // -- graph
@@ -656,18 +633,7 @@ function orgGraph(agents, works) {
   const W = 1000, rowH = 64, pad = 28;
   const H = pad * 2 + Math.max(agents.length, works.length) * rowH;
   const svg = el('div', { class: 'graphwrap' });
-  const ns = 'http://www.w3.org/2000/svg';
-  const s = document.createElementNS(ns, 'svg');
-  s.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  s.setAttribute('width', String(W));
-  s.setAttribute('height', String(H));
-
-  const mk = (tag, attrs, text) => {
-    const n = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
-    if (text !== undefined) n.textContent = text;
-    return n;
-  };
+  const s = mk('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H });
 
   const aPos = new Map(), wPos = new Map();
   agents.forEach((a, i) => aPos.set(a.id, { x: 190, y: pad + 22 + i * rowH }));
@@ -813,35 +779,23 @@ async function boughInstrument() {
     el('hr', { style: 'border:0;border-top:1px solid var(--rule);margin:16px 0' }),
     el('div', { class: 'row' },
       el('div', { class: 'field' }, el('label', {}, 'reach — terminal label'), goalInput),
-      el('button', {
-        class: 'act', onclick: async () => {
-          try {
-            const r = await api('/api/bough/reach', { method: 'POST', body: { label: goalInput.value } });
-            queryOut.replaceChildren(notice('ok', `reach(${r.label}) = ${r.mass}`,
-              `exact probability mass over ${r.paths} distinct path(s)`));
-          } catch (e) { queryOut.replaceChildren(refusalNotice(e)); }
-        },
-      }, 'reach()')),
+      actButton('act', 'reach()', queryOut, async () => {
+        const r = await api('/api/bough/reach', { method: 'POST', body: { label: goalInput.value } });
+        queryOut.replaceChildren(notice('ok', `reach(${r.label}) = ${r.mass}`,
+          `exact probability mass over ${r.paths} distinct path(s)`));
+      })),
     el('div', { class: 'btn-row' },
-      el('button', {
-        class: 'act', onclick: async () => {
-          try {
-            const r = await api('/api/bough/policy', { method: 'POST' });
-            queryOut.replaceChildren(
-              notice('ok', `optimal action: ${r.rootAction[0] ?? 'none'}`,
-                `root value ${num(r.rootValue, 6)} — backward induction over the compiled automaton`),
-              el('div', { style: 'height:10px' }), jsonBlock({ rootValue: r.rootValue, rootAction: r.rootAction }));
-          } catch (e) { queryOut.replaceChildren(refusalNotice(e)); }
-        },
-      }, 'optimal_policy()'),
-      el('button', {
-        class: 'act', onclick: async () => {
-          try {
-            const r = await api('/api/bough/cypher', { method: 'POST' });
-            openDrawer('Neo4j inspection Cypher', el('pre', { class: 'json' }, r.cypher));
-          } catch (e) { queryOut.replaceChildren(refusalNotice(e)); }
-        },
-      }, 'Cypher export')),
+      actButton('act', 'optimal_policy()', queryOut, async () => {
+        const r = await api('/api/bough/policy', { method: 'POST' });
+        queryOut.replaceChildren(
+          notice('ok', `optimal action: ${r.rootAction[0] ?? 'none'}`,
+            `root value ${num(r.rootValue, 6)} — backward induction over the compiled automaton`),
+          el('div', { style: 'height:10px' }), jsonBlock({ rootValue: r.rootValue, rootAction: r.rootAction }));
+      }),
+      actButton('act', 'Cypher export', queryOut, async () => {
+        const r = await api('/api/bough/cypher', { method: 'POST' });
+        openDrawer('Neo4j inspection Cypher', el('pre', { class: 'json' }, r.cypher));
+      })),
     queryOut);
 
   return stage('bough',
@@ -870,17 +824,7 @@ function jumpChain(auto) {
   const W = pad * 2 + depths.length * colW;
   const H = pad * 2 + maxRows * rowH + 20;
 
-  const ns = 'http://www.w3.org/2000/svg';
-  const mk = (tag, attrs, text) => {
-    const n = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
-    if (text !== undefined) n.textContent = text;
-    return n;
-  };
-  const s = document.createElementNS(ns, 'svg');
-  s.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  s.setAttribute('width', String(W));
-  s.setAttribute('height', String(H));
+  const s = mk('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H });
 
   const pos = new Map();
   depths.forEach((d, di) => {
@@ -1320,18 +1264,14 @@ async function relayInstrument({ sys }) {
   const identity = el('div', {},
     el('div', { class: 'field' }, el('label', {}, 'posting URL'), url),
     el('div', { class: 'btn-row', style: 'margin-top:8px' },
-      el('button', {
-        class: 'act', onclick: async () => {
-          try {
-            const r = await api('/api/relay/job-key', { method: 'POST', body: { url: url.value } });
-            currentKey = r.result.key;
-            identityOut.replaceChildren(
-              notice('ok', `canonical identity: ${r.result.key}`,
-                'alias resolved and tracking parameters removed by lib/domain.ts'),
-              el('div', { style: 'height:8px' }), provenanceBlock(r.provenance));
-          } catch (e) { identityOut.replaceChildren(refusalNotice(e)); }
-        },
-      }, 'Canonicalize')),
+      actButton('act', 'Canonicalize', identityOut, async () => {
+        const r = await api('/api/relay/job-key', { method: 'POST', body: { url: url.value } });
+        currentKey = r.result.key;
+        identityOut.replaceChildren(
+          notice('ok', `canonical identity: ${r.result.key}`,
+            'alias resolved and tracking parameters removed by lib/domain.ts'),
+          el('div', { style: 'height:8px' }), provenanceBlock(r.provenance));
+      })),
     identityOut);
 
   const handoff = el('div', {},
@@ -1344,22 +1284,18 @@ async function relayInstrument({ sys }) {
     el('label', { class: 'faint mono', style: 'display:flex;gap:7px;align-items:center;font-size:11px' },
       live, 'call a live model instead of using the supplied draft'),
     el('div', { class: 'btn-row' },
-      el('button', {
-        class: 'act', onclick: async () => {
-          try {
-            const r = await api('/api/relay/handoff', {
-              method: 'POST',
-              body: { packet: packet(currentKey || 'greenhouse:acme:4455'), provider: 'chatgpt' },
-            });
-            openDrawer('Bounded handoff prompt — exactly what leaves Relay',
-              el('div', {},
-                el('div', { class: 'insp-section' }, el('h4', {}, 'Prompt'),
-                  el('pre', { class: 'json' }, r.prompt)),
-                el('div', { class: 'insp-section' }, el('h4', {}, 'Built by'),
-                  provenanceBlock(r.promptProvenance))));
-          } catch (e) { say(result, refusalNotice(e)); }
-        },
-      }, 'Show the packet that would leave'),
+      actButton('act', 'Show the packet that would leave', result, async () => {
+        const r = await api('/api/relay/handoff', {
+          method: 'POST',
+          body: { packet: packet(currentKey || 'greenhouse:acme:4455'), provider: 'chatgpt' },
+        });
+        openDrawer('Bounded handoff prompt — exactly what leaves Relay',
+          el('div', {},
+            el('div', { class: 'insp-section' }, el('h4', {}, 'Prompt'),
+              el('pre', { class: 'json' }, r.prompt)),
+            el('div', { class: 'insp-section' }, el('h4', {}, 'Built by'),
+              provenanceBlock(r.promptProvenance))));
+      }),
       el('button', {
         class: 'act primary', onclick: async () => {
           timeline.replaceChildren(el('div', { style: 'padding:14px' }, el('span', { class: 'spin' })));
@@ -1385,51 +1321,47 @@ async function relayInstrument({ sys }) {
     el('p', { class: 'dim', style: 'margin:0 0 10px' },
       'Relay plans a portfolio with a Beta-prior response rate and an expected-maximum calculation. '
       + 'It calls the output an experimental plan score, not an expected offer.'),
-    el('button', {
-      class: 'act', onclick: async () => {
-        try {
-          const now = new Date().toISOString();
-          const cands = [
-            { id: 'acme', u: 1.0, sent: 20, responses: 3, effort: 30, posted: now },
-            { id: 'globex', u: 0.8, sent: 4, responses: 2, effort: 25, posted: now },
-            { id: 'initech', u: 0.6, sent: 40, responses: 1, effort: 20,
-              posted: new Date(Date.now() - 60 * 864e5).toISOString() },
-            { id: 'umbrella', u: 0.95, sent: 0, responses: 0, effort: 45, posted: now },
-          ];
-          const r = await api('/api/relay/planning', {
-            method: 'POST', body: { candidates: cands, budgetMinutes: 75 },
-          });
-          const res = r.result;
-          planOut.replaceChildren(
-            el('table', { class: 'data' },
-              el('thead', {}, el('tr', {}, el('th', {}, ''), el('th', {}, 'candidate'),
-                el('th', {}, 'sent'), el('th', {}, 'resp'), el('th', {}, 'rate (mean)'),
-                el('th', {}, 'fresh'), el('th', {}, 'p'), el('th', {}, 'effort'),
-                el('th', {}, 'tier'), el('th', {}, 'why'))),
-              el('tbody', {}, ...res.candidates.map((c) => el('tr', {},
-                el('td', {}, c.chosen ? el('span', { class: 'tag ok' }, 'in') : ''),
-                el('td', {}, c.job_key),
-                el('td', { class: 'num' }, String(c.sent)),
-                el('td', { class: 'num' }, String(c.responses)),
-                el('td', { class: 'num' }, num(c.rate.mean, 4)),
-                el('td', { class: 'num' }, num(c.freshness, 3)),
-                el('td', { class: 'num' }, num(c.p, 4)),
-                el('td', { class: 'num' }, `${c.effort}m`),
-                el('td', {}, el('span', { class: 'tag' }, c.tier)),
-                el('td', { class: 'dim', style: 'max-width:280px' }, c.reason))))),
-            el('div', { style: 'height:10px' }),
-            kv([
-              ['attention budget', `${res.budgetMinutes} minutes`],
-              ['selected portfolio', res.portfolio.chosen.join(', ') || '—'],
-              ['minutes spent', String(res.portfolio.spent)],
-              ['expected value of best offer', num(res.portfolio.expected, 6)],
-              ['expected max over all candidates', num(res.expectedMax, 6)],
-            ]),
-            el('p', { class: 'faint', style: 'margin-top:10px;font-size:11px' },
-              'Relay calls this an experimental plan score, not an expected offer.'));
-        } catch (e) { planOut.replaceChildren(refusalNotice(e)); }
-      },
-    }, 'Run planning'),
+    actButton('act', 'Run planning', planOut, async () => {
+      const now = new Date().toISOString();
+      const cands = [
+        { id: 'acme', u: 1.0, sent: 20, responses: 3, effort: 30, posted: now },
+        { id: 'globex', u: 0.8, sent: 4, responses: 2, effort: 25, posted: now },
+        { id: 'initech', u: 0.6, sent: 40, responses: 1, effort: 20,
+          posted: new Date(Date.now() - 60 * 864e5).toISOString() },
+        { id: 'umbrella', u: 0.95, sent: 0, responses: 0, effort: 45, posted: now },
+      ];
+      const r = await api('/api/relay/planning', {
+        method: 'POST', body: { candidates: cands, budgetMinutes: 75 },
+      });
+      const res = r.result;
+      planOut.replaceChildren(
+        el('table', { class: 'data' },
+          el('thead', {}, el('tr', {}, el('th', {}, ''), el('th', {}, 'candidate'),
+            el('th', {}, 'sent'), el('th', {}, 'resp'), el('th', {}, 'rate (mean)'),
+            el('th', {}, 'fresh'), el('th', {}, 'p'), el('th', {}, 'effort'),
+            el('th', {}, 'tier'), el('th', {}, 'why'))),
+          el('tbody', {}, ...res.candidates.map((c) => el('tr', {},
+            el('td', {}, c.chosen ? el('span', { class: 'tag ok' }, 'in') : ''),
+            el('td', {}, c.job_key),
+            el('td', { class: 'num' }, String(c.sent)),
+            el('td', { class: 'num' }, String(c.responses)),
+            el('td', { class: 'num' }, num(c.rate.mean, 4)),
+            el('td', { class: 'num' }, num(c.freshness, 3)),
+            el('td', { class: 'num' }, num(c.p, 4)),
+            el('td', { class: 'num' }, `${c.effort}m`),
+            el('td', {}, el('span', { class: 'tag' }, c.tier)),
+            el('td', { class: 'dim', style: 'max-width:280px' }, c.reason))))),
+        el('div', { style: 'height:10px' }),
+        kv([
+          ['attention budget', `${res.budgetMinutes} minutes`],
+          ['selected portfolio', res.portfolio.chosen.join(', ') || '—'],
+          ['minutes spent', String(res.portfolio.spent)],
+          ['expected value of best offer', num(res.portfolio.expected, 6)],
+          ['expected max over all candidates', num(res.expectedMax, 6)],
+        ]),
+        el('p', { class: 'faint', style: 'margin-top:10px;font-size:11px' },
+          'Relay calls this an experimental plan score, not an expected offer.'));
+    }),
     planOut);
 
   return stage('relay',

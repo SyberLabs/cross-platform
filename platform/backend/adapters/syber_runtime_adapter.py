@@ -12,6 +12,7 @@ The repository checkout is never written to.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,9 @@ class SyberRuntimeAdapter:
         self._profile = profile
         self._max_debt = float(max_debt)
         self.runtime = self._build_runtime()
+        return self._policy_view()
+
+    def _policy_view(self) -> dict[str, Any]:
         prof = self.runtime.policy.profile_for("root")
         return {
             "profile": prof.name,
@@ -167,32 +171,27 @@ class SyberRuntimeAdapter:
 
     # -- evidence ----------------------------------------------------------
 
+    def _evidence(
+        self, key: str, fn: Callable[..., Any], kind: str, label: str, *args: Any, **kwargs: Any
+    ) -> dict[str, Any]:
+        """One read of the runtime's own evidence, recorded as `evidence.<kind>`."""
+        value, event = self.rec.run(fn, *args, event_type=f"evidence.{kind}", event_label=label, **kwargs)
+        return {key: _obj(value), "eventSeq": event.seq}
+
     def merkle_root(self) -> dict[str, Any]:
-        root, event = self.rec.run(
-            self.runtime.merkle_root_hash,
-            event_type="evidence.merkle_root",
-            event_label="Merkle root",
-        )
-        return {"root": root, "eventSeq": event.seq}
+        return self._evidence("root", self.runtime.merkle_root_hash, "merkle_root", "Merkle root")
 
     def inclusion_proof(self, index: int) -> dict[str, Any]:
-        proof, event = self.rec.run(
-            self.runtime.inclusion_proof,
-            index,
-            event_type="evidence.inclusion_proof",
-            event_label=f"Inclusion proof #{index}",
+        return self._evidence(
+            "proof", self.runtime.inclusion_proof, "inclusion_proof", f"Inclusion proof #{index}", index,
             input_payload={"index": index},
             transform=lambda p: p.to_dict() if hasattr(p, "to_dict") else _obj(p),
         )
-        return {"proof": _obj(proof), "eventSeq": event.seq}
 
     def replay_check(self) -> dict[str, Any]:
-        ok, event = self.rec.run(
-            self.runtime.replay_is_deterministic,
-            event_type="evidence.replay_check",
-            event_label="Deterministic replay",
+        return self._evidence(
+            "deterministic", self.runtime.replay_is_deterministic, "replay_check", "Deterministic replay"
         )
-        return {"deterministic": ok, "eventSeq": event.seq}
 
     def verify_chain(self) -> dict[str, Any]:
         """Force full hash-chain revalidation; surfaces LogIntegrityError for real."""
@@ -211,30 +210,16 @@ class SyberRuntimeAdapter:
         }
 
     def metrics(self) -> dict[str, Any]:
-        m, event = self.rec.run(
-            self.runtime.metrics,
-            event_type="evidence.metrics",
-            event_label="Runtime metrics",
-        )
-        return {"metrics": _obj(m), "eventSeq": event.seq}
+        return self._evidence("metrics", self.runtime.metrics, "metrics", "Runtime metrics")
 
     def inspect_artifact(self, digest: str) -> dict[str, Any]:
-        report, event = self.rec.run(
-            self.runtime.inspect_artifact,
-            digest,
-            event_type="evidence.inspect_artifact",
-            event_label="Inspect artifact",
+        return self._evidence(
+            "report", self.runtime.inspect_artifact, "inspect_artifact", "Inspect artifact", digest,
             input_payload={"digest": digest},
         )
-        return {"report": _obj(report), "eventSeq": event.seq}
 
     def export_prov(self) -> dict[str, Any]:
-        doc, event = self.rec.run(
-            self.runtime.export_prov,
-            event_type="evidence.export_prov",
-            event_label="W3C PROV export",
-        )
-        return {"prov": _obj(doc), "eventSeq": event.seq}
+        return self._evidence("prov", self.runtime.export_prov, "export_prov", "W3C PROV export")
 
     # -- read-only views ---------------------------------------------------
 
@@ -254,12 +239,7 @@ class SyberRuntimeAdapter:
                 "obligations": obligations,
                 "raw": debt,
             },
-            "policy": {
-                "profile": self.runtime.policy.profile_for("root").name,
-                "accrualRate": self.runtime.policy.profile_for("root").accrual_rate,
-                "floorRequired": self.runtime.policy.profile_for("root").floor_required,
-                "maxDebt": self.runtime.policy.max_debt_for("root"),
-            },
+            "policy": self._policy_view(),
         }
 
     def log(self) -> list[dict[str, Any]]:
@@ -299,18 +279,14 @@ def _entry_view(entry: Any) -> dict[str, Any]:
 def _open_ids(state: dict[str, Any], artifact_digest: str | None, *, floor_only: bool = False) -> list[str]:
     if not artifact_digest:
         return []
-    out = []
-    for oid, ob in (state.get("debt", {}).get("obligations") or {}).items():
-        if not isinstance(ob, dict):
-            continue
-        if ob.get("artifact_digest") != artifact_digest:
-            continue
-        if ob.get("status") != "open":
-            continue
-        if floor_only and not ob.get("floor_required"):
-            continue
-        out.append(oid)
-    return out
+    return [
+        oid
+        for oid, ob in (state.get("debt", {}).get("obligations") or {}).items()
+        if isinstance(ob, dict)
+        and ob.get("artifact_digest") == artifact_digest
+        and ob.get("status") == "open"
+        and (ob.get("floor_required") or not floor_only)
+    ]
 
 
 def _obj(value: Any) -> Any:

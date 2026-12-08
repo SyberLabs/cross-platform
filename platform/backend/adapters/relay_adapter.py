@@ -27,6 +27,18 @@ from contract import EventSink, Provenance, SyberEvent, SystemRefusal
 SYSTEM = "relay"
 
 
+# Sidecar handler -> (event type, event label).
+_HANDLERS = {
+    "job-key": ("relay.job_key", "canonicalize posting identity"),
+    "requirements": ("relay.requirements", "extract requirements"),
+    "unsupported-claims": ("relay.claim_gate", "draft-log claim gate"),
+    "planning": ("relay.planning", "portfolio selection"),
+    "validate-packet": ("relay.validate_packet", "validate relay.packet.v1"),
+    "handoff-prompt": ("relay.handoff_prompt", "build bounded handoff prompt"),
+    "handoff-result": ("relay.handoff_result", "validate returned draft"),
+}
+
+
 class RelayUnavailable(RuntimeError):
     """The sidecar is not reachable. Surfaced to the UI as a real dependency failure."""
 
@@ -46,16 +58,24 @@ class RelayAdapter:
         except Exception as exc:
             return {"available": False, "error": f"{type(exc).__name__}: {exc}"}
 
-    async def call(
-        self,
-        handler: str,
-        payload: dict[str, Any],
-        *,
-        event_type: str,
-        label: str,
-        evidence: Any = None,
-    ) -> dict[str, Any]:
+    async def call(self, handler: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Invoke one upstream Relay symbol through the sidecar and record it."""
+        event_type, label = _HANDLERS[handler]
+
+        def emit(status: str, prov: dict[str, Any], **extra: Any) -> SyberEvent:
+            return self.sink.emit(
+                SyberEvent(
+                    system=SYSTEM,
+                    sessionId=self.session_id,
+                    eventType=event_type,
+                    label=label,
+                    status=status,
+                    input=_trim(payload),
+                    provenance=prov,
+                    **extra,
+                )
+            )
+
         try:
             response = await self._client.post(f"{self.base_url}/{handler}", json=payload)
             response.raise_for_status()
@@ -64,18 +84,7 @@ class RelayAdapter:
             prov = Provenance.external(
                 SYSTEM, module="platform/relay-sidecar", symbol=handler, execution="node 24 sidecar"
             ).to_dict()
-            self.sink.emit(
-                SyberEvent(
-                    system=SYSTEM,
-                    sessionId=self.session_id,
-                    eventType=event_type,
-                    label=label,
-                    status="error",
-                    input=_trim(payload),
-                    provenance=prov,
-                    error={"type": type(exc).__name__, "message": str(exc)},
-                )
-            )
+            emit("error", prov, error={"type": type(exc).__name__, "message": str(exc)})
             raise RelayUnavailable(
                 f"Relay sidecar unreachable at {self.base_url}: {type(exc).__name__}: {exc}"
             ) from exc
@@ -85,108 +94,40 @@ class RelayAdapter:
 
         if not body.get("ok", False):
             err = body.get("error") or {}
-            event = self.sink.emit(
-                SyberEvent(
-                    system=SYSTEM,
-                    sessionId=self.session_id,
-                    eventType=event_type,
-                    label=label,
-                    status="refused",
-                    durationMs=body.get("durationMs"),
-                    input=_trim(payload),
-                    provenance=prov,
-                    error={
-                        "type": err.get("type", "Error"),
-                        "message": err.get("message", "refused"),
-                        "refusalCode": None,
-                    },
-                )
-            )
-            raise SystemRefusal(
-                system=SYSTEM,
-                kind=err.get("type", "Error"),
-                message=err.get("message", "refused"),
-                code=None,
-                provenance=prov,
-                event=event,
-            )
+            kind, message = err.get("type", "Error"), err.get("message", "refused")
+            error = {"type": kind, "message": message, "refusalCode": None}
+            event = emit("refused", prov, durationMs=body.get("durationMs"), error=error)
+            raise SystemRefusal(system=SYSTEM, kind=kind, message=message, code=None, provenance=prov, event=event)
 
         result = body.get("result")
-        event = self.sink.emit(
-            SyberEvent(
-                system=SYSTEM,
-                sessionId=self.session_id,
-                eventType=event_type,
-                label=label,
-                status="ok",
-                durationMs=body.get("durationMs"),
-                input=_trim(payload),
-                output=_trim(result),
-                evidence=evidence,
-                provenance=prov,
-            )
-        )
+        event = emit("ok", prov, durationMs=body.get("durationMs"), output=_trim(result))
         return {"result": result, "provenance": prov, "eventSeq": event.seq}
 
     # -- individual capabilities -------------------------------------------
 
     async def job_key(self, url: str, fallback: str = "fallback") -> dict[str, Any]:
-        return await self.call(
-            "job-key",
-            {"url": url, "fallback": fallback},
-            event_type="relay.job_key",
-            label="canonicalize posting identity",
-        )
+        return await self.call("job-key", {"url": url, "fallback": fallback})
 
     async def requirements(self, text: str) -> dict[str, Any]:
-        return await self.call(
-            "requirements",
-            {"text": text},
-            event_type="relay.requirements",
-            label="extract requirements",
-        )
+        return await self.call("requirements", {"text": text})
 
     async def unsupported_claims(self, body: str, facts: list[dict]) -> dict[str, Any]:
-        return await self.call(
-            "unsupported-claims",
-            {"body": body, "facts": facts},
-            event_type="relay.claim_gate",
-            label="draft-log claim gate",
-        )
+        return await self.call("unsupported-claims", {"body": body, "facts": facts})
 
     async def planning(self, candidates: list[dict], budget_minutes: int = 90) -> dict[str, Any]:
-        return await self.call(
-            "planning",
-            {"candidates": candidates, "budgetMinutes": budget_minutes},
-            event_type="relay.planning",
-            label="portfolio selection",
-        )
+        return await self.call("planning", {"candidates": candidates, "budgetMinutes": budget_minutes})
 
     async def validate_packet(self, packet: dict) -> dict[str, Any]:
-        return await self.call(
-            "validate-packet",
-            {"packet": packet},
-            event_type="relay.validate_packet",
-            label="validate relay.packet.v1",
-        )
+        return await self.call("validate-packet", {"packet": packet})
 
     async def handoff_prompt(
         self, packet: dict, provider: str = "chatgpt", draft_only: bool = False, context: dict | None = None
     ) -> dict[str, Any]:
-        return await self.call(
-            "handoff-prompt",
-            {"packet": packet, "provider": provider, "draftOnly": draft_only, "context": context or {}},
-            event_type="relay.handoff_prompt",
-            label="build bounded handoff prompt",
-        )
+        payload = {"packet": packet, "provider": provider, "draftOnly": draft_only, "context": context or {}}
+        return await self.call("handoff-prompt", payload)
 
     async def handoff_result(self, packet: dict, draft: str, provider: str = "chatgpt") -> dict[str, Any]:
-        return await self.call(
-            "handoff-result",
-            {"packet": packet, "draft": draft, "provider": provider},
-            event_type="relay.handoff_result",
-            label="validate returned draft",
-        )
+        return await self.call("handoff-result", {"packet": packet, "draft": draft, "provider": provider})
 
     # -- the full handoff, including the one model call --------------------
 
@@ -295,9 +236,6 @@ class RelayAdapter:
         draft = _extract_draft(text)
         event.output = {"responseChars": len(text), "extractedDraftChars": len(draft)}
         return draft, {"kind": "live", "model": model, "raw": text[:4000]}
-
-    async def aclose(self) -> None:
-        await self._client.aclose()
 
 
 def _extract_draft(text: str) -> str:

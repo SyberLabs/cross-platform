@@ -43,54 +43,43 @@ from contract import EventSink, Provenance, Recorder, SyberEvent
 
 SYSTEM = "bough"
 
-# Families exactly as the repository defines them. `label` is the terminal
-# labeller the family ships with, or None when the family has no labelled goal.
+# Families exactly as the repository defines them. `goal` is the label of the
+# terminal labeller the family ships with, or None when it has no labelled goal.
+Json = dict[str, Any]
+
+
+def _family(title: str, description: str, params: Json | None = None, goal: str | None = None) -> Json:
+    return {"title": title, "description": description, "params": params or {}, "goal": goal, "cyclic": False}
+
+
+def _param(kind: str, default: float, low: float, high: float) -> dict[str, Any]:
+    return {"type": kind, "default": default, "min": low, "max": high}
+
+
 FAMILIES: dict[str, dict[str, Any]] = {
-    "bits": {
-        "title": "Irreversible bits",
-        "description": "n independent bits, each flippable once. Coalescing collapses order.",
-        "params": {"n": {"type": "int", "default": 4, "min": 1, "max": 7}},
-        "goal": "all-on",
-        "cyclic": False,
-    },
+    "bits": _family(
+        "Irreversible bits",
+        "n independent bits, each flippable once. Coalescing collapses order.",
+        {"n": _param("int", 4, 1, 7)},
+        goal="all-on",
+    ),
     "ontology": {
-        "title": "Ontology fragment",
-        "description": "Cyclic fail/repair routes. Exact reach refuses on a cyclic automaton.",
-        "params": {"copies": {"type": "int", "default": 1, "min": 1, "max": 3}},
-        "goal": None,
+        **_family(
+            "Ontology fragment",
+            "Cyclic fail/repair routes. Exact reach refuses on a cyclic automaton.",
+            {"copies": _param("int", 1, 1, 3)},
+        ),
         "cyclic": True,
     },
-    "machine": {
-        "title": "Protect / ignore MDP",
-        "description": "Hand-solvable decision problem; backward induction picks the action.",
-        "params": {},
-        "goal": None,
-        "cyclic": False,
-    },
-    "race": {
-        "title": "C2 race",
-        "description": "Two competing rules. Exact reach(a) is checkable against OSAHR.",
-        "params": {
-            "rate_a": {"type": "float", "default": 2.0, "min": 0.1, "max": 10.0},
-            "rate_b": {"type": "float", "default": 1.0, "min": 0.1, "max": 10.0},
-        },
-        "goal": "a",
-        "cyclic": False,
-    },
-    "token_attach": {
-        "title": "Token attach",
-        "description": "Attachment rewrites over a typed hypergraph.",
-        "params": {},
-        "goal": None,
-        "cyclic": False,
-    },
-    "preempt": {
-        "title": "Preemption",
-        "description": "Decision layer with a preemption rule.",
-        "params": {},
-        "goal": None,
-        "cyclic": False,
-    },
+    "machine": _family("Protect / ignore MDP", "Hand-solvable decision problem; backward induction picks the action."),
+    "race": _family(
+        "C2 race",
+        "Two competing rules. Exact reach(a) is checkable against OSAHR.",
+        {"rate_a": _param("float", 2.0, 0.1, 10.0), "rate_b": _param("float", 1.0, 0.1, 10.0)},
+        goal="a",
+    ),
+    "token_attach": _family("Token attach", "Attachment rewrites over a typed hypergraph."),
+    "preempt": _family("Preemption", "Decision layer with a preemption rule."),
 }
 
 

@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -38,20 +39,9 @@ from adapters.bridge_barn_bough import BarnBoughBridge
 from adapters.osahr_6g_adapter import Osahr6GAdapter
 from adapters.relay_adapter import RelayAdapter, RelayUnavailable
 from adapters.syber_runtime_adapter import SyberRuntimeAdapter
-from contract import EventContext, EventSink, SystemRefusal, acting
+from contract import REPO_ROOTS, EventContext, EventSink, SystemRefusal, acting
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-SYSTEMS = ROOT / "systems"
-FRONTEND = HERE.parent / "frontend"
-
-REPO_ROOTS = {
-    "syber_runtime": SYSTEMS / "syber_runtime",
-    "barn": SYSTEMS / "bough_and_barn" / "barn",
-    "bough": SYSTEMS / "bough_and_barn" / "bough",
-    "osahr": SYSTEMS / "osahr",
-    "relay": SYSTEMS / "relay",
-}
+FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 
 RELAY_SIDECAR_URL = os.environ.get("RELAY_SIDECAR_URL", "http://127.0.0.1:8766")
 SCRATCH = Path(os.environ.get("SYBER_DEMO_SCRATCH", Path(tempfile.gettempdir()) / "syberlabs-demo"))
@@ -115,6 +105,36 @@ async def _attribute_events(request: Request, call_next):
         return await call_next(request)
 
 
+def _sse(lines: AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        lines,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _frames(messages: AsyncIterator[Any]) -> AsyncIterator[str]:
+    """Messages as server-sent event frames. A failure mid-stream becomes a final `failed` message."""
+    try:
+        async for message in messages:
+            yield f"data: {json.dumps(message)}\n\n"
+    except Exception as exc:
+        payload = {"type": "failed", "error": f"{type(exc).__name__}: {exc}"}
+        yield f"data: {json.dumps(payload)}\n\n"
+
+
+def _confined(root: Path, path: str, escape_message: str, missing_message: str) -> Path:
+    """Resolve `path` under `root`, refusing anything that escapes it or is not a file."""
+    target = (root / path).resolve()
+    try:
+        target.relative_to(root.resolve())
+    except ValueError:
+        raise HTTPException(403, escape_message)
+    if not target.is_file():
+        raise HTTPException(404, missing_message)
+    return target
+
+
 @app.exception_handler(SystemRefusal)
 async def _refusal_handler(_request: Request, exc: SystemRefusal):
     """A source system refused. That is an outcome, not a server error."""
@@ -128,10 +148,6 @@ async def _relay_unavailable(_request: Request, exc: RelayUnavailable):
         content={"unavailable": True, "system": "relay", "message": str(exc)},
     )
 
-
-# --------------------------------------------------------------------------
-# platform
-# --------------------------------------------------------------------------
 
 
 @app.get("/api/systems")
@@ -203,7 +219,7 @@ async def stream(request: Request):
     queue: asyncio.Queue = asyncio.Queue(maxsize=512)
     s.sink.subscribe(queue)
 
-    async def gen():
+    async def gen() -> AsyncIterator[str]:
         try:
             yield f"data: {json.dumps({'type': 'connected', 'sessionId': s.id})}\n\n"
             while True:
@@ -217,11 +233,7 @@ async def stream(request: Request):
         finally:
             s.sink.unsubscribe(queue)
 
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _sse(gen())
 
 
 @app.get("/api/source")
@@ -234,13 +246,7 @@ async def source(system: str = Query(...), path: str = Query(...)) -> dict[str, 
     root = REPO_ROOTS.get(system)
     if root is None:
         raise HTTPException(404, f"unknown system: {system}")
-    target = (root / path).resolve()
-    try:
-        target.relative_to(root.resolve())
-    except ValueError:
-        raise HTTPException(403, "path escapes the system checkout")
-    if not target.is_file():
-        raise HTTPException(404, f"no such file: {path}")
+    target = _confined(root, path, "path escapes the system checkout", f"no such file: {path}")
     text = target.read_text(encoding="utf-8", errors="replace")
     return {
         "system": system,
@@ -249,10 +255,6 @@ async def source(system: str = Query(...), path: str = Query(...)) -> dict[str, 
         "bytes": len(text.encode("utf-8")),
     }
 
-
-# --------------------------------------------------------------------------
-# solution builder
-# --------------------------------------------------------------------------
 
 
 @app.get("/api/solutions/capabilities")
@@ -272,10 +274,6 @@ async def solution_validate(body: dict = Body(...)) -> dict[str, Any]:
     """Validate node ids, capabilities, typed edges and v0 DAG semantics."""
     return solution_lib.validate_solution(body)
 
-
-# --------------------------------------------------------------------------
-# SyberRuntime
-# --------------------------------------------------------------------------
 
 
 @app.get("/api/runtime/state")
@@ -397,10 +395,6 @@ async def runtime_acceptance() -> dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------
-# Bough / OSAHR
-# --------------------------------------------------------------------------
-
 
 @app.get("/api/bough/families")
 async def bough_families() -> dict[str, Any]:
@@ -468,19 +462,7 @@ async def osahr6g_stream(request: Request, to: float = 35.0):
     if s.osahr6g.runtime is None:
         raise HTTPException(400, "no 6G twin started in this session")
 
-    async def gen():
-        try:
-            async for message in s.osahr6g.stream_to(to):
-                yield f"data: {json.dumps(message)}\n\n"
-        except Exception as exc:
-            payload = {"type": "failed", "error": f"{type(exc).__name__}: {exc}"}
-            yield f"data: {json.dumps(payload)}\n\n"
-
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _sse(_frames(s.osahr6g.stream_to(to)))
 
 
 @app.get("/api/osahr6g/snapshot")
@@ -506,10 +488,6 @@ async def osahr_agreement(request: Request, body: dict = Body(...)) -> dict[str,
         root_seed=int(body.get("rootSeed", 23)),
     )
 
-
-# --------------------------------------------------------------------------
-# Barn
-# --------------------------------------------------------------------------
 
 
 @app.post("/api/barn/run")
@@ -616,38 +594,28 @@ async def barn_advice(request: Request) -> dict[str, Any]:
     return s.bridge.advise(metrics=metrics, state=snap["state"])
 
 
-# --------------------------------------------------------------------------
-# Relay
-# --------------------------------------------------------------------------
-
 
 @app.post("/api/relay/{capability}")
 async def relay_call(request: Request, capability: str, body: dict = Body(default={})) -> dict[str, Any]:
-    s = session_for(request)
-    if capability == "job-key":
-        return await s.relay.job_key(str(body.get("url", "")), str(body.get("fallback", "fallback")))
-    if capability == "requirements":
-        return await s.relay.requirements(str(body.get("text", "")))
-    if capability == "claim-gate":
-        return await s.relay.unsupported_claims(str(body.get("body", "")), list(body.get("facts") or []))
-    if capability == "planning":
-        return await s.relay.planning(list(body.get("candidates") or []), int(body.get("budgetMinutes", 90)))
-    if capability == "validate-packet":
-        return await s.relay.validate_packet(dict(body.get("packet") or {}))
-    if capability == "handoff":
-        return await s.relay.handoff(
+    relay = session_for(request).relay
+    calls: dict[str, Callable[[], Awaitable[dict[str, Any]]]] = {
+        "job-key": lambda: relay.job_key(str(body.get("url", "")), str(body.get("fallback", "fallback"))),
+        "requirements": lambda: relay.requirements(str(body.get("text", ""))),
+        "claim-gate": lambda: relay.unsupported_claims(str(body.get("body", "")), list(body.get("facts") or [])),
+        "planning": lambda: relay.planning(list(body.get("candidates") or []), int(body.get("budgetMinutes", 90))),
+        "validate-packet": lambda: relay.validate_packet(dict(body.get("packet") or {})),
+        "handoff": lambda: relay.handoff(
             packet=dict(body.get("packet") or {}),
             provider=str(body.get("provider", "chatgpt")),
             context=dict(body.get("context") or {}),
             live=bool(body.get("live", False)),
             draft_override=body.get("draft"),
-        )
-    raise HTTPException(404, f"unknown relay capability: {capability}")
+        ),
+    }
+    if capability not in calls:
+        raise HTTPException(404, f"unknown relay capability: {capability}")
+    return await calls[capability]()
 
-
-# --------------------------------------------------------------------------
-# Cross-system: Relay handoff -> SyberRuntime obligation
-# --------------------------------------------------------------------------
 
 
 @app.post("/api/cross/relay-to-runtime")
@@ -723,10 +691,6 @@ async def review_draft(request: Request, body: dict = Body(...)) -> dict[str, An
                 "refusal": exc.to_dict(), "passed": passed, "state": s.runtime.state()}
 
 
-# --------------------------------------------------------------------------
-# scenarios
-# --------------------------------------------------------------------------
-
 
 @app.get("/api/scenarios")
 async def list_scenarios(request: Request) -> dict[str, Any]:
@@ -749,24 +713,8 @@ async def run_scenario(request: Request, scenario_id: str, pace: str = "slow"):
     if scenario is None:
         raise HTTPException(404, f"unknown scenario: {scenario_id}")
 
-    async def gen():
-        try:
-            async for message in scenario_lib.run(scenario, s, pace=pace):
-                yield f"data: {json.dumps(message)}\n\n"
-        except Exception as exc:
-            payload = {"type": "failed", "error": f"{type(exc).__name__}: {exc}"}
-            yield f"data: {json.dumps(payload)}\n\n"
+    return _sse(_frames(scenario_lib.run(scenario, s, pace=pace)))
 
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-# --------------------------------------------------------------------------
-# frontend
-# --------------------------------------------------------------------------
 
 def _frontend_version() -> str:
     """A short hash over the frontend's file mtimes and sizes.
@@ -803,13 +751,7 @@ if FRONTEND.is_dir():
 
     @app.api_route("/a/{version}/{path:path}", methods=["GET", "HEAD"])
     async def versioned_asset(version: str, path: str):
-        target = (FRONTEND / path).resolve()
-        try:
-            target.relative_to(FRONTEND.resolve())
-        except ValueError:
-            raise HTTPException(403, "path escapes the frontend directory")
-        if not target.is_file():
-            raise HTTPException(404, path)
+        target = _confined(FRONTEND, path, "path escapes the frontend directory", path)
         media = {
             ".js": "text/javascript; charset=utf-8",
             ".css": "text/css; charset=utf-8",

@@ -76,3 +76,62 @@ Still far short of 2x: everything left is called by the frontend or a guided sce
   A `TestClient` smoke (11 GET routes, Barn run + advice, runtime thread, all six scenarios at `pace=fast`) against
   the `systems/` checkout gives identical results before and after except the two removed routes (200 -> 404).
   The two Relay scenarios abort on both sides (no Node 24 here).
+
+## Round 3 (2026-12-08, structure only)
+
+No feature removed and no route, response shape or event shape changed. Same counting commands; decision points from
+`lizard --csv` (CCN minus one, summed), functions over CC 10 from `lizard -C 10 -w`.
+
+| | Round 3 start | Round 3 end | vs. original |
+|---|---|---|---|
+| Code LOC, all / Python | 8203 / 5057 | 7832 / 4753 | 8341 -> 7832 (1.06x) |
+| Files | 18 | 18 | |
+| Decision points, all / Python | 915 / 417 | 882 / 401 | 937 -> 882 |
+| Functions over CC 10 | 17 | 16 | |
+
+Still far short of 2x. Collapsing structure took what it could; what is left is the product, and the larger cuts are
+features (listed below for the owner).
+
+- **`Recorder.run` / `Recorder.arun`** (`contract.py`, -85): the two 110-line bodies built the same three events
+  (refused, error, ok) twice each. Both now hand the outcome to one `_Call` object (provenance, start time, shared
+  fields). Refusals still raise `SystemRefusal`, other exceptions are still recorded and re-raised unchanged, and
+  `BaseException`s such as cancellation are still not recorded. `EventSink.emit` fills attribution from a table.
+- **Relay adapter** (-62): event type and label per sidecar handler are one `_HANDLERS` table; the seven wrapper
+  methods are one line each; the three event constructions in `call` share one local `emit`. Dropped the `evidence`
+  parameter nothing passed and `aclose`, which nothing called.
+- **Routes** (`main.py`, -58): `REPO_ROOTS` is defined once, in `contract.py` (it was duplicated in `main.py`); the three
+  SSE responses share `_sse` and `_frames`; `/api/source` and `/a/{version}/...` share `_confined`; `/api/relay/{capability}`
+  is a table like `/api/runtime/evidence/{kind}` (unknown capabilities still 404). Section banners removed. `main.py`
+  no longer breaks `PLR0911`, so that entry is gone from the ruff ratchet.
+- **Barn adapter** (-28): the five licensed mutations share `_command` (run id, `TransitionError` refusals, fresh
+  command id, JSON dump). `bootstrap_demo` had no caller and was deleted.
+- **SyberRuntime adapter** (-24): the six evidence reads share `_evidence`; the policy view is built once; `_open_ids`
+  is one comprehension.
+- **Bough families** (-11): `FAMILIES` is built with `_family` and `_param`. The JSON it serves is byte-identical.
+- **Scenarios** (-36): the passing and failing verification steps are one `_rt_test(expected)`; the cross-system
+  stabilize step reuses `_rt_stabilize`; the two Relay packet-refusal steps are one `_relay_prompt_with(**job)`.
+- **Frontend** (-67): 14 action buttons that repeated the same try/refuse/notice wrapper use `actButton`; the two SVG
+  graphs use the `mk` helper `osahr6g.js` already had instead of their own copies.
+
+Verified:
+
+- `ruff check . && mypy` clean, `tsc -p jsconfig.json` clean (tsc 6.0.2 locally; CI pins 5.6.3), `node --check` on every
+  JS file, `python -m unittest test_solution_builder` passes.
+- Golden run (`TestClient`, 41 sections: every read route, all six scenarios, solutions, evidence, Bough, OSAHR,
+  OSAHR 6G, Barn, bridge, frontend files) on the round-2 head and on this branch: identical after masking ids.
+- **This time with Relay live**: a Node 24.22.3 sidecar against `systems/relay`. The same golden run plus every
+  `/api/relay/{capability}` (ok, refused and sidecar-error paths, unknown capability) is identical before and after.
+  The `cross-relay-runtime` scenario aborts at step 1 on both sides under `TestClient` ("Event loop is closed": the
+  adapter's shared `httpx` client outlives the per-request event loop of the test client). It runs under uvicorn.
+- Browser smoke (headless Chrome against uvicorn, both commits): every instrument and seam page renders, and pressing
+  Compile, reach(), optimal_policy(), Canonicalize, Run planning, Open thread, Record Feature, Create run, Request
+  specialist, Add work and Resolve work gives the same notices (successes and refusals) with no page errors.
+  `/api/events/stream` and `/api/osahr6g/stream` stream frames.
+
+Feature candidates (owner decision, not done), with lines:
+
+- **OSAHR 6G live twin**: `osahr_6g_adapter.py` 375, `osahr6g.js` 299, `sixGPanel` 166, five routes ~35. About 875.
+- **Solution builder**: `solution_builder.py` 464, `builderInstrument` 227, its test 39, three routes ~15. About 745.
+- **Live Gemini inference in the Relay handoff**: `_infer` and `_extract_draft`, about 75. Handoff with a supplied
+  draft stays.
+- **SyberRuntime acceptance gate** (subprocess `acceptance-check`): route ~40, panel ~35. About 75.
