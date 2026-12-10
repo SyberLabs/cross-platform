@@ -251,9 +251,9 @@ class Recorder:
         transform: Callable[[Any], Any] | None = None,
         **kwargs: Any,
     ) -> tuple[Any, SyberEvent]:
-        call = _Call(self, fn, execution, tuple(refusals), dict(
+        call = _Call(self, fn, execution, refusals, metadata, dict(
             eventType=event_type, label=event_label, input=input_payload, stateBefore=state_before,
-            operationId=operation_id, parentId=parent_id, metadata=metadata or {},
+            operationId=operation_id, parentId=parent_id,
         ))
         try:
             result = fn(*args, **kwargs)
@@ -279,9 +279,9 @@ class Recorder:
         **kwargs: Any,
     ) -> tuple[Any, SyberEvent]:
         """Async twin of `run`, for engines whose real API is a coroutine."""
-        call = _Call(self, fn, execution, tuple(refusals), dict(
+        call = _Call(self, fn, execution, refusals, metadata, dict(
             eventType=event_type, label=event_label, input=input_payload, stateBefore=state_before,
-            operationId=operation_id, parentId=parent_id, metadata=metadata or {},
+            operationId=operation_id, parentId=parent_id,
         ))
         try:
             result = await fn(*args, **kwargs)
@@ -299,14 +299,20 @@ class _Call:
         recorder: Recorder,
         fn: Callable[..., Any],
         execution: str,
-        refusals: tuple[type[BaseException], ...],
+        refusals: Iterable[type[BaseException]],
+        metadata: dict[str, Any] | None,
         fields: dict[str, Any],
     ) -> None:
+        # Same order as main's Recorder: provenance, then the clock starts, then `refusals` is
+        # consumed, so a lazy iterable's consumption is inside `durationMs`.
         self.recorder = recorder
         self.prov = Provenance.of(recorder.system, fn, execution=execution)
-        self.refusals = refusals
-        self.fields = fields
         self.started = time.perf_counter()
+        self.refusals = tuple(refusals)
+        # The caller's own object, unevaluated: `metadata or {}` is applied when the event is
+        # built, so an empty dict that the upstream fills in is recorded with its contents.
+        self.metadata = metadata
+        self.fields = fields
 
     def _emit(self, status: str, ended: float, **extra: Any) -> SyberEvent:
         duration = (ended - self.started) * 1000
@@ -318,6 +324,7 @@ class _Call:
                 durationMs=round(duration, 3),
                 provenance=self.prov.to_dict(),
                 **self.fields,
+                metadata=self.metadata or {},
                 **extra,
             )
         )
@@ -336,14 +343,13 @@ class _Call:
         so it escapes unchanged and emits no event."""
         ended = time.perf_counter()
         if isinstance(exc, self.refusals):  # real, expected system refusal
-            code = refusal_code(exc)
-            error = {"type": type(exc).__name__, "message": str(exc), "refusalCode": code}
+            error = {"type": type(exc).__name__, "message": str(exc), "refusalCode": refusal_code(exc)}
             event = self._emit("refused", ended, error=error)
             raise SystemRefusal(
                 system=self.recorder.system,
                 kind=type(exc).__name__,
                 message=str(exc),
-                code=code,
+                code=refusal_code(exc),
                 provenance=self.prov.to_dict(),
                 event=event,
             ) from exc
