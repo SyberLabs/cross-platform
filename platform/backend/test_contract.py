@@ -4,6 +4,7 @@ These tests need no source system: they drive `Recorder` with local callables an
 controlled clock in place of `time.perf_counter`.
 """
 
+import abc
 import asyncio
 import unittest
 from collections.abc import Callable, Iterator
@@ -64,6 +65,21 @@ class _SlowRefusal(_SlowToPrint):
 
 class _SlowError(_SlowToPrint):
     """Raised by an upstream as an ordinary error (not listed in `refusals`)."""
+
+
+class _AbstractRefusal(Exception, metaclass=abc.ABCMeta):
+    """A refusal type defined as an ABC, so an unrelated class can be registered as its virtual subclass."""
+
+    @abc.abstractmethod
+    def describe(self) -> str:
+        """Never called; it makes this a well-formed ABC (ruff B024)."""
+
+
+class _RegisteredError(Exception):
+    """Not a real subclass of `_AbstractRefusal`, only a virtual one: `isinstance` matches it, `except` does not."""
+
+
+_AbstractRefusal.register(_RegisteredError)
 
 
 def _record(
@@ -247,6 +263,32 @@ class RecorderPropagationTests(unittest.TestCase):
             coro.send(None)
         self.assertIs(caught.exception, self.raised)
         self.assertEqual(self.sink.events(), [])
+
+
+class RecorderMatchingTests(unittest.TestCase):
+    """Refusals are matched as Python's `except` matches them, as on main: real subclasses only.
+
+    A class registered as a virtual subclass of a listed ABC is an ordinary error: it is recorded
+    as `error` and the original exception object is re-raised, not turned into `SystemRefusal`.
+    """
+
+    def test_virtual_subclass_of_a_listed_refusal_is_recorded_as_an_error(self) -> None:
+        for use_async in (False, True):
+            with self.subTest(use_async=use_async):
+                sink = EventSink()
+                raised = _RegisteredError("not_a_real_refusal")
+                self.assertIsInstance(raised, _AbstractRefusal)
+
+                def upstream(exc: BaseException = raised) -> None:
+                    raise exc
+
+                with self.assertRaises(_RegisteredError) as caught:
+                    _record(Recorder(sink, "test"), upstream, use_async=use_async, refusals=(_AbstractRefusal,))
+                self.assertIs(caught.exception, raised)
+                events = sink.events()
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["status"], "error")
+                self.assertEqual(events[0]["error"]["type"], "_RegisteredError")
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 SYSTEMS_ROOT = Path(__file__).resolve().parents[2] / "systems"
 
@@ -255,10 +255,13 @@ class Recorder:
             eventType=event_type, label=event_label, input=input_payload, stateBefore=state_before,
             operationId=operation_id, parentId=parent_id,
         ))
+        # Native `except` matching, as on main: real subclasses only, never ABC virtual subclasses.
         try:
             result = fn(*args, **kwargs)
-        except BaseException as exc:
-            call.failed(exc)
+        except call.refusals as exc:  # real, expected system refusal
+            call.refused(exc)
+        except Exception as exc:  # genuine failure — still shown, never hidden
+            call.errored(exc)
             raise
         return result, call.done(result, transform)
 
@@ -285,8 +288,10 @@ class Recorder:
         ))
         try:
             result = await fn(*args, **kwargs)
-        except BaseException as exc:
-            call.failed(exc)
+        except call.refusals as exc:
+            call.refused(exc)
+        except Exception as exc:
+            call.errored(exc)
             raise
         return result, call.done(result, transform)
 
@@ -336,26 +341,30 @@ class _Call:
         output = transform(result) if transform else _safe(result)
         return self._emit("ok", ended, output=output)
 
-    def failed(self, exc: BaseException) -> None:
-        """Record a failure. A real system refusal becomes `SystemRefusal`; any other
-        exception is recorded as an error and left for the caller to re-raise. A
-        `BaseException` outside `refusals` is not touched at all (not even `str(exc)`),
-        so it escapes unchanged and emits no event."""
+    # The caller decides which of these two applies with its own `except self.refusals` and
+    # `except Exception` clauses, so classification is Python's native handler matching (real
+    # subclasses only), as on main. A `BaseException` that matches neither clause never reaches
+    # this class: it is not touched (not even `str(exc)`), escapes unchanged and emits no event.
+
+    def refused(self, exc: BaseException) -> NoReturn:
+        """Record a real system refusal and raise it as `SystemRefusal`."""
         ended = time.perf_counter()
-        if isinstance(exc, self.refusals):  # real, expected system refusal
-            error = {"type": type(exc).__name__, "message": str(exc), "refusalCode": refusal_code(exc)}
-            event = self._emit("refused", ended, error=error)
-            raise SystemRefusal(
-                system=self.recorder.system,
-                kind=type(exc).__name__,
-                message=str(exc),
-                code=refusal_code(exc),
-                provenance=self.prov.to_dict(),
-                event=event,
-            ) from exc
-        if isinstance(exc, Exception):  # genuine failure — still shown, never hidden
-            failure = {"type": type(exc).__name__, "message": str(exc), "traceback": traceback.format_exc(limit=6)}
-            self._emit("error", ended, error=failure)
+        error = {"type": type(exc).__name__, "message": str(exc), "refusalCode": refusal_code(exc)}
+        event = self._emit("refused", ended, error=error)
+        raise SystemRefusal(
+            system=self.recorder.system,
+            kind=type(exc).__name__,
+            message=str(exc),
+            code=refusal_code(exc),
+            provenance=self.prov.to_dict(),
+            event=event,
+        ) from exc
+
+    def errored(self, exc: Exception) -> None:
+        """Record an ordinary failure; the caller re-raises the original exception."""
+        ended = time.perf_counter()
+        failure = {"type": type(exc).__name__, "message": str(exc), "traceback": traceback.format_exc(limit=6)}
+        self._emit("error", ended, error=failure)
 
 
 def refusal_code(exc: BaseException) -> str | None:
