@@ -260,7 +260,7 @@ class Recorder:
         except BaseException as exc:
             call.failed(exc)
             raise
-        return result, call.done(transform(result) if transform else _safe(result))
+        return result, call.done(result, transform)
 
     async def arun(
         self,
@@ -288,7 +288,7 @@ class Recorder:
         except BaseException as exc:
             call.failed(exc)
             raise
-        return result, call.done(transform(result) if transform else _safe(result))
+        return result, call.done(result, transform)
 
 
 class _Call:
@@ -308,8 +308,8 @@ class _Call:
         self.fields = fields
         self.started = time.perf_counter()
 
-    def _emit(self, status: str, **extra: Any) -> SyberEvent:
-        duration = (time.perf_counter() - self.started) * 1000
+    def _emit(self, status: str, ended: float, **extra: Any) -> SyberEvent:
+        duration = (ended - self.started) * 1000
         return self.recorder.sink.emit(
             SyberEvent(
                 system=self.recorder.system,
@@ -322,16 +322,23 @@ class _Call:
             )
         )
 
-    def done(self, output: Any) -> SyberEvent:
-        return self._emit("ok", output=output)
+    def done(self, result: Any, transform: Callable[[Any], Any] | None) -> SyberEvent:
+        """Record success. The clock stops before the result is converted for the event,
+        so `durationMs` measures the upstream call alone, as it did before `_Call` existed."""
+        ended = time.perf_counter()
+        output = transform(result) if transform else _safe(result)
+        return self._emit("ok", ended, output=output)
 
     def failed(self, exc: BaseException) -> None:
         """Record a failure. A real system refusal becomes `SystemRefusal`; any other
-        exception is recorded as an error and left for the caller to re-raise."""
-        error = {"type": type(exc).__name__, "message": str(exc)}
+        exception is recorded as an error and left for the caller to re-raise. A
+        `BaseException` outside `refusals` is not touched at all (not even `str(exc)`),
+        so it escapes unchanged and emits no event."""
+        ended = time.perf_counter()
         if isinstance(exc, self.refusals):  # real, expected system refusal
             code = refusal_code(exc)
-            event = self._emit("refused", error={**error, "refusalCode": code})
+            error = {"type": type(exc).__name__, "message": str(exc), "refusalCode": code}
+            event = self._emit("refused", ended, error=error)
             raise SystemRefusal(
                 system=self.recorder.system,
                 kind=type(exc).__name__,
@@ -341,7 +348,8 @@ class _Call:
                 event=event,
             ) from exc
         if isinstance(exc, Exception):  # genuine failure — still shown, never hidden
-            self._emit("error", error={**error, "traceback": traceback.format_exc(limit=6)})
+            failure = {"type": type(exc).__name__, "message": str(exc), "traceback": traceback.format_exc(limit=6)}
+            self._emit("error", ended, error=failure)
 
 
 def refusal_code(exc: BaseException) -> str | None:
