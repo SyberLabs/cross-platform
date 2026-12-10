@@ -65,7 +65,10 @@ UI will serve you that exact file from that system's checkout.
 | Backward-induction optimal policy | Yes | `policy.optimal_policy` | Policy result, root value and action |
 | Derived staging | Yes | `staging.stage` | Compilation report |
 | Neo4j inspection Cypher export | Yes | `cypher.automaton_to_cypher` | Drawer (generated, never pushed — no credentials) |
-| Exact path probability along a trace | Yes | `infer.path_probability` | API route |
+
+Exact path probability along a trace (`infer.path_probability`) is no longer
+demonstrated: its only surface was `POST /api/bough/path`, which was removed (see
+[Removed routes](#removed-routes)).
 
 ## OSAHR Cell
 
@@ -142,6 +145,23 @@ function — the platform does not reweight anything itself.
 | Bough exact probability vs OSAHR kernel schedulers | Yes | already upstream: `bough/compare.py` | OSAHR instrument |
 | Barn heuristic decision vs Bough value-optimal action | Yes | bridge specified by `bough_and_barn/docs/INTEGRATION_PLAN.md` §5/§7/§8, implemented in `adapters/bridge_barn_bough.py` | Advice block beside the committed decision |
 | Relay draft becomes a SyberRuntime verification obligation | Yes | `assistantResult` → `runtime.record_feature` → `runtime.stabilize` | Cross-system drawer |
+
+## Removed routes
+
+Seven HTTP routes were removed by the simplicity pass in cross-platform pull
+request #4. Each now answers 404. The repository owner accepted these removals
+on 2026-12-10 (owner decision C13 on that pull request). The tables above list
+only capabilities that a remaining route or control still exercises.
+
+| Route | Removed in | What went with it | Effect on this matrix |
+| --- | --- | --- | --- |
+| `POST /api/barn/assign` | `dba8d4c`, 2026-12-06 | `BarnAdapter.assign_work` | None; never listed |
+| `POST /api/barn/retire` | `dba8d4c`, 2026-12-06 | `BarnAdapter.retire_agent` | None; never listed |
+| `POST /api/bough/path` | `dba8d4c`, 2026-12-06 | `BoughAdapter.path_probability` | "Exact path probability along a trace" row removed |
+| `POST /api/osahr6g/run-to` | `dba8d4c`, 2026-12-06 | `Osahr6GAdapter.run_to` | None; the 6G twin still advances through `GET /api/osahr6g/stream` |
+| `GET /api/solutions/templates/{id}` | `dba8d4c`, 2026-12-06 | the route only | None; `GET /api/solutions/templates` still lists the templates |
+| `GET /api/barn/metrics` | `758b755`, 2026-12-07 | the route only; `BarnAdapter.metrics()` remains | "Run metrics" now feeds the Barn-Bough advice and has no panel of its own |
+| `POST /api/runtime/reset` | `758b755`, 2026-12-07 | `SyberRuntimeAdapter.reset` | None; never listed |
 
 ---
 
