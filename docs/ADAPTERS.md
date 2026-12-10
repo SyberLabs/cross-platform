@@ -14,7 +14,7 @@ third-party dependencies, so the real kernel runs inside the platform process.
 **Lifecycle.** One `Runtime` per platform session, rooted at
 `<scratch>/<session>/runtime`. `set_policy()` rebuilds the `Runtime` with a new
 `FixedPolicy`; the operation log on disk is untouched, so only future accrual
-changes. `reset()` deletes the session root and starts a fresh log.
+changes.
 
 **Inputs.** Thread intent; artifact name and content; `generative_mass`,
 `blast_radius`, `criticality`; rigor profile and center debt budget;
@@ -41,7 +41,6 @@ the kernel's own message and a line-accurate source pointer. Anything else
 propagates as an error with a traceback.
 
 **Cleanup.** Session roots live under the OS temp directory and are disposable.
-`POST /api/runtime/reset` removes one on demand.
 
 **Observability.** The hash chain, the debt ledger with per-obligation
 `incurred_debt` / `residual_debt` / `floor_required` / `status`, the exact check

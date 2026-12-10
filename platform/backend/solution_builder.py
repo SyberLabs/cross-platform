@@ -7,7 +7,7 @@ adapters and explicit seam helpers in main.py.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any
 
 
@@ -67,8 +67,7 @@ class SolutionTemplate:
     tags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        value = asdict(self)
-        return value
+        return asdict(self)
 
 
 CAPABILITIES: dict[str, Capability] = {

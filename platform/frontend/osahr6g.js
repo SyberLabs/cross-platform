@@ -12,7 +12,8 @@
 import { el, jsonBlock, openDrawer, num, short } from './app.js';
 
 const NS = 'http://www.w3.org/2000/svg';
-const mk = (tag, attrs = {}, text) => {
+/** An SVG element. Attributes that are null, undefined or false are left off. */
+export const mk = (tag, attrs = {}, text) => {
   const n = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v === null || v === undefined || v === false) continue;

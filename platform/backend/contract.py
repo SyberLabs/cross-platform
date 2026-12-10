@@ -20,16 +20,17 @@ import inspect
 import itertools
 import time
 import traceback
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, NoReturn
 
 SYSTEMS_ROOT = Path(__file__).resolve().parents[2] / "systems"
 
-# Which checkout each system's code lives in. Used only to turn an absolute
-# source path back into a repo-relative one for display.
-_REPO_ROOTS: dict[str, Path] = {
+# Which checkout each system's code lives in. Used to turn an absolute source
+# path back into a repo-relative one, and by `/api/source` to confine reads.
+REPO_ROOTS: dict[str, Path] = {
     "syber_runtime": SYSTEMS_ROOT / "syber_runtime",
     "barn": SYSTEMS_ROOT / "bough_and_barn" / "barn",
     "bough": SYSTEMS_ROOT / "bough_and_barn" / "bough",
@@ -68,7 +69,7 @@ def current_context() -> EventContext | None:
 
 
 @contextlib.contextmanager
-def acting(context: EventContext):
+def acting(context: EventContext) -> Iterator[EventContext]:
     """Attribute every event emitted inside this block to one action."""
     token = _context.set(context)
     try:
@@ -78,7 +79,7 @@ def acting(context: EventContext):
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,7 @@ class Provenance:
     repo_relative: bool = True
 
     @classmethod
-    def of(cls, system: str, fn: Callable[..., Any], *, execution: str = "in-process import") -> "Provenance":
+    def of(cls, system: str, fn: Callable[..., Any], *, execution: str = "in-process import") -> Provenance:
         """Derive provenance by introspecting the callable that will run."""
         target = inspect.unwrap(fn)
         module_path: str | None = None
@@ -105,7 +106,7 @@ class Provenance:
             source_file = None
         if source_file:
             resolved = Path(source_file).resolve()
-            root = _REPO_ROOTS.get(system)
+            root = REPO_ROOTS.get(system)
             if root is not None:
                 try:
                     module_path = resolved.relative_to(root.resolve()).as_posix()
@@ -129,7 +130,7 @@ class Provenance:
         )
 
     @classmethod
-    def external(cls, system: str, *, module: str, symbol: str, execution: str) -> "Provenance":
+    def external(cls, system: str, *, module: str, symbol: str, execution: str) -> Provenance:
         """Provenance for code running outside this Python process.
 
         Used by the Relay adapter, whose real modules execute in a Node 24
@@ -189,14 +190,14 @@ class EventSink:
         # event cannot be emitted without it.
         ctx = current_context()
         if ctx is not None:
-            if event.operationId is None:
-                event.operationId = ctx.operation_id
-            if event.parentId is None:
-                event.parentId = ctx.parent_id
-            if event.actionLabel is None:
-                event.actionLabel = ctx.label
-            if event.actionKind is None:
-                event.actionKind = ctx.kind
+            for attr, value in (
+                ("operationId", ctx.operation_id),
+                ("parentId", ctx.parent_id),
+                ("actionLabel", ctx.label),
+                ("actionKind", ctx.kind),
+            ):
+                if getattr(event, attr) is None:
+                    setattr(event, attr, value)
         self._events.append(event)
         if len(self._events) > self._limit:
             del self._events[: len(self._events) - self._limit]
@@ -250,85 +251,19 @@ class Recorder:
         transform: Callable[[Any], Any] | None = None,
         **kwargs: Any,
     ) -> tuple[Any, SyberEvent]:
-        prov = Provenance.of(self.system, fn, execution=execution)
-        started = time.perf_counter()
-        refusal_types = tuple(refusals)
+        call = _Call(self, fn, execution, refusals, metadata, dict(
+            eventType=event_type, label=event_label, input=input_payload, stateBefore=state_before,
+            operationId=operation_id, parentId=parent_id,
+        ))
+        # Native `except` matching, as on main: real subclasses only, never ABC virtual subclasses.
         try:
             result = fn(*args, **kwargs)
-        except refusal_types as exc:  # real, expected system refusal
-            duration = (time.perf_counter() - started) * 1000
-            event = self.sink.emit(
-                SyberEvent(
-                    system=self.system,
-                    sessionId=self.session_id,
-                    eventType=event_type,
-                    label=event_label,
-                    status="refused",
-                    durationMs=round(duration, 3),
-                    input=input_payload,
-                    stateBefore=state_before,
-                    operationId=operation_id,
-                    parentId=parent_id,
-                    provenance=prov.to_dict(),
-                    error={
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                        "refusalCode": refusal_code(exc),
-                    },
-                    metadata=metadata or {},
-                )
-            )
-            raise SystemRefusal(
-                system=self.system,
-                kind=type(exc).__name__,
-                message=str(exc),
-                code=refusal_code(exc),
-                provenance=prov.to_dict(),
-                event=event,
-            ) from exc
+        except call.refusals as exc:  # real, expected system refusal
+            call.refused(exc)
         except Exception as exc:  # genuine failure — still shown, never hidden
-            duration = (time.perf_counter() - started) * 1000
-            self.sink.emit(
-                SyberEvent(
-                    system=self.system,
-                    sessionId=self.session_id,
-                    eventType=event_type,
-                    label=event_label,
-                    status="error",
-                    durationMs=round(duration, 3),
-                    input=input_payload,
-                    stateBefore=state_before,
-                    operationId=operation_id,
-                    parentId=parent_id,
-                    provenance=prov.to_dict(),
-                    error={
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                        "traceback": traceback.format_exc(limit=6),
-                    },
-                    metadata=metadata or {},
-                )
-            )
+            call.errored(exc)
             raise
-        duration = (time.perf_counter() - started) * 1000
-        event = self.sink.emit(
-            SyberEvent(
-                system=self.system,
-                sessionId=self.session_id,
-                eventType=event_type,
-                label=event_label,
-                status="ok",
-                durationMs=round(duration, 3),
-                input=input_payload,
-                output=transform(result) if transform else _safe(result),
-                stateBefore=state_before,
-                operationId=operation_id,
-                parentId=parent_id,
-                provenance=prov.to_dict(),
-                metadata=metadata or {},
-            )
-        )
-        return result, event
+        return result, call.done(result, transform)
 
     async def arun(
         self,
@@ -347,85 +282,89 @@ class Recorder:
         **kwargs: Any,
     ) -> tuple[Any, SyberEvent]:
         """Async twin of `run`, for engines whose real API is a coroutine."""
-        prov = Provenance.of(self.system, fn, execution=execution)
-        started = time.perf_counter()
-        refusal_types = tuple(refusals)
+        call = _Call(self, fn, execution, refusals, metadata, dict(
+            eventType=event_type, label=event_label, input=input_payload, stateBefore=state_before,
+            operationId=operation_id, parentId=parent_id,
+        ))
         try:
             result = await fn(*args, **kwargs)
-        except refusal_types as exc:
-            duration = (time.perf_counter() - started) * 1000
-            event = self.sink.emit(
-                SyberEvent(
-                    system=self.system,
-                    sessionId=self.session_id,
-                    eventType=event_type,
-                    label=event_label,
-                    status="refused",
-                    durationMs=round(duration, 3),
-                    input=input_payload,
-                    stateBefore=state_before,
-                    operationId=operation_id,
-                    parentId=parent_id,
-                    provenance=prov.to_dict(),
-                    error={
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                        "refusalCode": refusal_code(exc),
-                    },
-                    metadata=metadata or {},
-                )
-            )
-            raise SystemRefusal(
-                system=self.system,
-                kind=type(exc).__name__,
-                message=str(exc),
-                code=refusal_code(exc),
-                provenance=prov.to_dict(),
-                event=event,
-            ) from exc
+        except call.refusals as exc:
+            call.refused(exc)
         except Exception as exc:
-            duration = (time.perf_counter() - started) * 1000
-            self.sink.emit(
-                SyberEvent(
-                    system=self.system,
-                    sessionId=self.session_id,
-                    eventType=event_type,
-                    label=event_label,
-                    status="error",
-                    durationMs=round(duration, 3),
-                    input=input_payload,
-                    stateBefore=state_before,
-                    operationId=operation_id,
-                    parentId=parent_id,
-                    provenance=prov.to_dict(),
-                    error={
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                        "traceback": traceback.format_exc(limit=6),
-                    },
-                    metadata=metadata or {},
-                )
-            )
+            call.errored(exc)
             raise
-        duration = (time.perf_counter() - started) * 1000
-        event = self.sink.emit(
+        return result, call.done(result, transform)
+
+
+class _Call:
+    """One recorded call: its provenance, start time and the event fields both outcomes share."""
+
+    def __init__(
+        self,
+        recorder: Recorder,
+        fn: Callable[..., Any],
+        execution: str,
+        refusals: Iterable[type[BaseException]],
+        metadata: dict[str, Any] | None,
+        fields: dict[str, Any],
+    ) -> None:
+        # Same order as main's Recorder: provenance, then the clock starts, then `refusals` is
+        # consumed, so a lazy iterable's consumption is inside `durationMs`.
+        self.recorder = recorder
+        self.prov = Provenance.of(recorder.system, fn, execution=execution)
+        self.started = time.perf_counter()
+        self.refusals = tuple(refusals)
+        # The caller's own object, unevaluated: `metadata or {}` is applied when the event is
+        # built, so an empty dict that the upstream fills in is recorded with its contents.
+        self.metadata = metadata
+        self.fields = fields
+
+    def _emit(self, status: str, ended: float, **extra: Any) -> SyberEvent:
+        duration = (ended - self.started) * 1000
+        return self.recorder.sink.emit(
             SyberEvent(
-                system=self.system,
-                sessionId=self.session_id,
-                eventType=event_type,
-                label=event_label,
-                status="ok",
+                system=self.recorder.system,
+                sessionId=self.recorder.session_id,
+                status=status,
                 durationMs=round(duration, 3),
-                input=input_payload,
-                output=transform(result) if transform else _safe(result),
-                stateBefore=state_before,
-                operationId=operation_id,
-                parentId=parent_id,
-                provenance=prov.to_dict(),
-                metadata=metadata or {},
+                provenance=self.prov.to_dict(),
+                **self.fields,
+                metadata=self.metadata or {},
+                **extra,
             )
         )
-        return result, event
+
+    def done(self, result: Any, transform: Callable[[Any], Any] | None) -> SyberEvent:
+        """Record success. The clock stops before the result is converted for the event,
+        so `durationMs` measures the upstream call alone, as it did before `_Call` existed."""
+        ended = time.perf_counter()
+        output = transform(result) if transform else _safe(result)
+        return self._emit("ok", ended, output=output)
+
+    # The caller decides which of these two applies with its own `except self.refusals` and
+    # `except Exception` clauses, so classification is Python's native handler matching (real
+    # subclasses only), as on main. A `BaseException` that matches neither clause never reaches
+    # this class: it is not touched (not even `str(exc)`), escapes unchanged and emits no event.
+
+    def refused(self, exc: BaseException) -> NoReturn:
+        """Record a real system refusal and raise it as `SystemRefusal`."""
+        ended = time.perf_counter()
+        error = {"type": type(exc).__name__, "message": str(exc), "refusalCode": refusal_code(exc)}
+        event = self._emit("refused", ended, error=error)
+        raise SystemRefusal(
+            system=self.recorder.system,
+            kind=type(exc).__name__,
+            message=str(exc),
+            code=refusal_code(exc),
+            provenance=self.prov.to_dict(),
+            event=event,
+        ) from exc
+
+    def errored(self, exc: Exception) -> None:
+        """Record an ordinary failure; the caller re-raises the original exception."""
+        ended = time.perf_counter()
+        failure = {"type": type(exc).__name__, "message": str(exc), "traceback": traceback.format_exc(limit=6)}
+        self._emit("error", ended, error=failure)
 
 
 def refusal_code(exc: BaseException) -> str | None:

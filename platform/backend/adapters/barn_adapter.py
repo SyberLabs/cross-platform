@@ -13,16 +13,16 @@ the UI displays is a `TransitionError` raised by `barn/engine.py`.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from barn.audit import audit_run
 from barn.causal import why_agent_exists
-from barn.demo import bootstrap_demo
 from barn.engine import BarnEngine, TransitionError
 from barn.metrics import summarize_run
 from barn.store import RunNotFoundError
 
-from contract import EventSink, Recorder
+from contract import EventSink, Recorder, SyberEvent
 
 SYSTEM = "barn"
 
@@ -60,19 +60,6 @@ class BarnAdapter:
         self.run_id = run.id
         return {"run": run.model_dump(mode="json"), "eventSeq": event.seq}
 
-    async def bootstrap_demo(self) -> dict[str, Any]:
-        """Barn's own committed demo fixture — upstream code, not ours."""
-        run, event = await self.rec.arun(
-            bootstrap_demo,
-            self.engine,
-            event_type="barn.bootstrap_demo",
-            event_label="bootstrap demo run",
-            transform=lambda r: {"runId": r.id if hasattr(r, "id") else r.get("id")},
-        )
-        rid = run.id if hasattr(run, "id") else run.get("id")
-        self.run_id = rid
-        return {"runId": rid, "eventSeq": event.seq}
-
     # -- work graph --------------------------------------------------------
 
     async def add_work(
@@ -87,12 +74,10 @@ class BarnAdapter:
         requires_verification: bool = False,
         priority: int = 0,
     ) -> dict[str, Any]:
-        work, event = await self.rec.arun(
+        work, event = await self._command(
             self.engine.add_work,
-            self._run(),
             event_type="barn.add_work",
             event_label=f"add work: {title}",
-            refusals=REFUSALS,
             input_payload={
                 "title": title,
                 "requiredCapabilities": sorted(required_capabilities or []),
@@ -107,8 +92,6 @@ class BarnAdapter:
             dependency_ids=dependency_ids or set(),
             requires_verification=requires_verification,
             priority=priority,
-            command_id=_cmd("cmd"),
-            transform=lambda w: w.model_dump(mode="json"),
         )
         return {"work": work.model_dump(mode="json"), "eventSeq": event.seq}
 
@@ -117,12 +100,10 @@ class BarnAdapter:
     ) -> dict[str, Any]:
         """The spawn / reuse / reject licensing decision."""
         before = await self.snapshot()
-        decision, event = await self.rec.arun(
+        decision, event = await self._command(
             self.engine.request_specialist,
-            self._run(),
             event_type="barn.specialist_decision",
             event_label=f"specialist: {capability}",
-            refusals=REFUSALS,
             input_payload={"capability": capability, "role": role, "reason": reason, "workId": work_id},
             state_before={"agentCount": len(before["state"]["agents"])},
             requesting_agent_id=requesting_agent_id,
@@ -130,8 +111,6 @@ class BarnAdapter:
             capability=capability,
             role=role,
             reason=reason,
-            command_id=_cmd("cmd"),
-            transform=lambda d: d.model_dump(mode="json"),
         )
         after = await self.snapshot()
         event.stateAfter = {"agentCount": len(after["state"]["agents"])}
@@ -141,38 +120,19 @@ class BarnAdapter:
         }
         return {"decision": decision.model_dump(mode="json"), "eventSeq": event.seq}
 
-    async def assign_work(self, *, work_id: str, agent_id: str) -> dict[str, Any]:
-        work, event = await self.rec.arun(
-            self.engine.assign_work,
-            self._run(),
-            event_type="barn.assign_work",
-            event_label="assign work",
-            refusals=REFUSALS,
-            input_payload={"workId": work_id, "agentId": agent_id},
-            work_id=work_id,
-            agent_id=agent_id,
-            command_id=_cmd("cmd"),
-            transform=lambda w: w.model_dump(mode="json"),
-        )
-        return {"work": work.model_dump(mode="json"), "eventSeq": event.seq}
-
     async def submit_artifact(
         self, *, agent_id: str, work_id: str, kind: str, uri: str, content_hash: str
     ) -> dict[str, Any]:
-        artifact, event = await self.rec.arun(
+        artifact, event = await self._command(
             self.engine.submit_artifact,
-            self._run(),
             event_type="barn.submit_artifact",
             event_label=f"artifact: {kind}",
-            refusals=REFUSALS,
             input_payload={"kind": kind, "uri": uri, "contentHash": content_hash, "workId": work_id},
             agent_id=agent_id,
             work_id=work_id,
             kind=kind,
             uri=uri,
             content_hash=content_hash,
-            command_id=_cmd("cmd"),
-            transform=lambda a: a.model_dump(mode="json"),
         )
         return {"artifact": artifact.model_dump(mode="json"), "eventSeq": event.seq}
 
@@ -180,12 +140,10 @@ class BarnAdapter:
         self, *, verifier_agent_id: str, artifact_id: str, passed: bool, evidence: str
     ) -> dict[str, Any]:
         """Independence is enforced here by Barn, not by this adapter."""
-        verification, event = await self.rec.arun(
+        verification, event = await self._command(
             self.engine.record_verification,
-            self._run(),
             event_type="barn.verification",
             event_label="verification",
-            refusals=REFUSALS,
             input_payload={
                 "verifierAgentId": verifier_agent_id,
                 "artifactId": artifact_id,
@@ -196,39 +154,25 @@ class BarnAdapter:
             artifact_id=artifact_id,
             passed=passed,
             evidence=evidence,
-            command_id=_cmd("cmd"),
-            transform=lambda v: v.model_dump(mode="json"),
         )
         return {"verification": verification.model_dump(mode="json"), "eventSeq": event.seq}
 
     async def resolve_work(self, *, work_id: str, actor_agent_id: str) -> dict[str, Any]:
-        work, event = await self.rec.arun(
+        work, event = await self._command(
             self.engine.resolve_work,
-            self._run(),
             event_type="barn.resolve_work",
             event_label="resolve work",
-            refusals=REFUSALS,
             input_payload={"workId": work_id, "actorAgentId": actor_agent_id},
             work_id=work_id,
             actor_agent_id=actor_agent_id,
-            command_id=_cmd("cmd"),
-            transform=lambda w: w.model_dump(mode="json"),
         )
         return {"work": work.model_dump(mode="json"), "eventSeq": event.seq}
 
-    async def retire_agent(self, *, agent_id: str) -> dict[str, Any]:
-        agent, event = await self.rec.arun(
-            self.engine.retire_agent,
-            self._run(),
-            event_type="barn.retire_agent",
-            event_label="retire agent",
-            refusals=REFUSALS,
-            input_payload={"agentId": agent_id},
-            agent_id=agent_id,
-            command_id=_cmd("cmd"),
-            transform=lambda a: a.model_dump(mode="json"),
+    async def _command(self, fn: Callable[..., Awaitable[Any]], **kwargs: Any) -> tuple[Any, SyberEvent]:
+        """One licensed mutation on this session's run: refusals recorded, fresh command id."""
+        return await self.rec.arun(
+            fn, self._run(), refusals=REFUSALS, command_id=_cmd("cmd"), transform=_dump, **kwargs
         )
-        return {"agent": agent.model_dump(mode="json"), "eventSeq": event.seq}
 
     # -- inspection --------------------------------------------------------
 
@@ -286,7 +230,7 @@ class BarnAdapter:
         return self.run_id
 
 
-def _as_async(fn):
+def _as_async(fn: Callable[..., Any]) -> Callable[..., Awaitable[Any]]:
     """Wrap a sync upstream function so `arun` can record it with real provenance.
 
     `Provenance.of` unwraps to the original function, so the recorded module and
@@ -295,7 +239,7 @@ def _as_async(fn):
     import functools
 
     @functools.wraps(fn)
-    async def inner(*args, **kwargs):
+    async def inner(*args: Any, **kwargs: Any) -> Any:
         return fn(*args, **kwargs)
 
     return inner
